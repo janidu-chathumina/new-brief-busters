@@ -173,3 +173,34 @@ def test_unreadable_scan_abstains_instead_of_empty_items(monkeypatch, tmp_path, 
                                               "as_of": "2025-12-31"})
     assert resp["abstain"] is True and resp["items"] == [] and "page(s) [1]" in resp["abstain_reason"]
     assert any("OCR failed on page 1" in w for w in stats["warnings"])
+
+
+def test_gateway_runs_beside_the_judge_and_a_changed_record_is_judged_again(monkeypatch, syn_db):
+    """The Gateway lookup runs in the background while checks and the judge run. When its
+    answer names another record for an item, that item is checked and judged again on the
+    new record, so the answer is the same as when the lookup ran first."""
+    from brief_auditor import casedb, config, pipeline
+    monkeypatch.setattr(config, "OCR_MODE", "mock")
+    monkeypatch.setenv("OCR_MOCK_FILE", str(SYN / "ocr_mock.json"))
+    casedb.set_db(syn_db)
+    other = next(iter(syn_db.by_id))
+    switched = {}
+
+    def fake_lookup(keys, stats):
+        stats["gateway"] = "ok"
+        switched["key"] = keys[0]
+        return {keys[0]: other}
+    checked, judged = [], []
+    real_checks, real_judge = pipeline.run_checks, pipeline.judge_items
+    monkeypatch.setattr(pipeline, "lookup_citations", fake_lookup)
+    monkeypatch.setattr(pipeline, "run_checks", lambda it, *a: (checked.append((it.key, it.record and it.record["case_id"])), real_checks(it, *a))[1])
+    monkeypatch.setattr(pipeline, "judge_items", lambda its, *a: (judged.append([i.key for i in its]), real_judge(its, *a))[1])
+    req = json.loads(open(SYN / "requests.jsonl").readline())
+    req["brief_url"] = "file://" + str(SYN / "docs" / os.path.basename(req["brief_url"]))
+    resp, stats = pipeline.audit_with_stats(req)
+    assert stats["gateway"] == "ok"
+    first = [c for c in checked if c[0] == switched["key"]]
+    if first[0][1] != other:     # the local record differed: checked and judged again on the Gateway's
+        assert first[-1][1] == other and len(judged) == 2 and switched["key"] in judged[1]
+    else:                        # same record: nothing is done twice
+        assert len(judged) == 1

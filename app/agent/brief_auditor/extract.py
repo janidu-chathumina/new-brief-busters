@@ -564,7 +564,11 @@ def _extract_pdf(data: bytes) -> BriefDoc:
             # Few words: a scan with a thin text layer, or just a short page (a signature
             # block). OCR the whole page, but keep the OCR text only if it has clearly more
             # words than the text layer, so a short real page is not doubled.
-            ocr_jobs.append((pno, _render(page, None), words + config.OCR_EXTRA_WORDS))
+            # A page with no image and almost no vector drawing has nothing OCR could add
+            # (it would read back the same text layer): skip it. Exam brief 11's last page
+            # (28 words) was sent to OCR in every run, 1-8 s, and its text always dropped.
+            if page.get_image_info() or len(page.get_drawings()) >= config.OCR_SHORT_PAGE_MAX_DRAWINGS:
+                ocr_jobs.append((pno, _render(page, None), words + config.OCR_EXTRA_WORDS))
         else:
             # Text page, but an image may hold more brief text (e.g. a pasted paragraph or
             # an inset with a citation). OCR each image that is big (over OCR_IMAGE_AREA of

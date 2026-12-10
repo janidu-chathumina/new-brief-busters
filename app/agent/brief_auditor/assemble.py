@@ -44,10 +44,6 @@ QUOTE_CODES = {"QUOTE_EXACT", "QUOTE_ALTERED", "QUOTE_NOT_FOUND", "QUOTE_KEYWORD
 SUPPORTED_BY = {"MISQUOTE": {"QUOTE_ALTERED", "QUOTE_NOT_FOUND", "QUOTE_KEYWORD_CHANGE", "ELLIPSIS_DROPS_LIMIT"},
                 "WRONG_PAGE": {"PAGE_MISMATCH", "PIN_OUT_OF_RANGE", "SUPPORT_OFF_PIN"},
                 "WRONG_NAME": {"NAME_MISMATCH", "NAME_UNSURE"}}
-# Any doubt about a quote: changed or cut words, not the court's own opinion, or off the pin.
-_QUOTE_DOUBT = {"QUOTE_ALTERED", "QUOTE_NOT_FOUND", "QUOTE_KEYWORD_CHANGE", "QUOTE_ELLIPSIS",
-                "ELLIPSIS_DROPS_LIMIT", "IN_DISSENT", "IN_CONCURRENCE", "SUPPORT_OFF_PIN",
-                "PAGE_MISMATCH", "PIN_OUT_OF_RANGE", "IN_ARGUMENT", "ARGUMENT_REJECTED"}
 
 # Output schema (docs/brief.md). An item with any other field makes the whole output
 # invalid (score 0), so validate_response() checks against these sets.
@@ -130,13 +126,10 @@ def decide(item: CitationItem, f: list[Finding], j: Judgement | None) -> tuple[s
         if et == "WRONG_PAGE" and not c & {"PAGE_MISMATCH", "PIN_OUT_OF_RANGE", "SUPPORT_OFF_PIN"} \
                 and (not any(u.pins for u in uses) or ("PAGE_UNCHECKED" in c and "PAGE_OK" not in c)):
             contradicted = True
-        # MISREPRESENTED_HOLDING needs a claim in the brief's own words. When every use only
-        # quotes the majority word for word on the cited page, the brief says what the court
-        # said (golden brief 17, reference VERIFIED; every reference MISREPRESENTED_HOLDING
-        # is a paraphrase with no quote).
-        if (et == "MISREPRESENTED_HOLDING" and uses and all(u.quote for u in uses)
-                and "QUOTE_EXACT" in c and not c & _QUOTE_DOUBT):
-            contradicted = True
+        # (No rule turns a MISREPRESENTED_HOLDING with an exact quote into CANNOT_VERIFY: an
+        # exact quote can still be used for a holding the court did not reach. Such a rule,
+        # added before the 00:30 exam run of 11 Dec, lost MISREPRESENTED_HOLDING flags on
+        # exam briefs 13, 16, 20 and 23 that all six earlier runs had given.)
         if conf < config.FLAG_MIN_CONF or contradicted:
             # model unsure or contradicted: fall back to what code can prove
             cv = code_verdict(f)

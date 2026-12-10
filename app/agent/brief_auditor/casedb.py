@@ -359,7 +359,10 @@ class CaseDB:
         Why spans and not "everything after the first dissent": some records hold the
         ruling twice (a reporter copy, then the slip opinion), or put a separate opinion
         first (880 A.2d 536 starts with a concurrence; the majority comes after it). The
-        old rule marked those majority opinions as dissent.
+        old rule marked those majority opinions as dissent. The start of a second copy also
+        ends a span (_copy_starts): the copy often has no majority heading, and the first
+        copy's dissent then ran over the second copy's majority (365 F.3d 1108: 2 of its 4
+        holding sentences were marked dissent).
         """
         cid = rec.get("case_id")
         if cid in self._opinions:
@@ -367,10 +370,15 @@ class CaseDB:
         text = rec.get("text") or ""
         marks = sorted([(m.start(), "dissent") for m in config.DISSENT_RE.finditer(text)]
                        + [(m.start(), "concurrence") for m in config.CONCUR_RE.finditer(text)]
-                       + [(m.start(), "majority") for m in config.MAJORITY_RE.finditer(text)])
+                       + [(m.start(), "majority") for m in config.MAJORITY_RE.finditer(text)]
+                       + [(o, "majority") for o in _copy_starts(text)])
         out = []
         for i, (s, kind) in enumerate(marks):
             if kind == "majority":
+                continue
+            # One heading matched twice ("concurring in part and dissenting in part" fits
+            # both patterns): keep the first (concurrence sorts before dissent).
+            if out and out[-1][0] == s:
                 continue
             end = next((o for o, _ in marks[i + 1:] if o > s), len(text))
             out.append((s, end, kind))
@@ -781,3 +789,26 @@ def set_db(db: CaseDB | None) -> None:
     """
     global _DB
     _DB = db
+
+
+def _copy_starts(text: str) -> list[int]:
+    """Offsets where a record starts its ruling again (a record that holds it twice).
+
+    How: letters only (so page marks, spacing and line breaks do not matter), take a 60-letter
+    sample 1,500 and 3,000 letters into the text and find where it occurs again later; the
+    copy starts that many letters before each later hit. Two samples, so one spot that the
+    two copies print differently does not hide the copy. A dissent that happens to quote
+    those exact words only ends its span early (the safe side).
+    """
+    pos = [i for i, c in enumerate(text) if c.isalpha()]
+    flat = "".join(text[i] for i in pos).lower()
+    out: set[int] = set()
+    for off in (1500, 3000):
+        probe = flat[off:off + 60]
+        if len(probe) < 60:
+            continue
+        k = flat.find(probe, off + 60)
+        while k >= 0:
+            out.add(pos[max(0, k - off)])
+            k = flat.find(probe, k + 1)
+    return sorted(out)

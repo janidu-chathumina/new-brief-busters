@@ -558,3 +558,63 @@ def test_ordinary_text_after_an_overruling_is_not_left_in_force():
                    "The separate action for costs is dismissed. The judgment is reversed.")
     (e,) = db.overruled_index["old"]
     assert e["left_in_force"] is False and e["partial"] is False
+
+
+# ------------------------------------------------------------------ real-record dissent headings
+import pytest as _pytest
+from brief_auditor import config as _config
+
+
+@_pytest.mark.parametrize("heading", [
+    "MR. JUSTICE BRANDEIS, dissenting.",
+    "Mr. Justice Stone,\ndissenting.",
+    "Mr. Chief Justice Vinson,\ndissenting.",
+    "KING, Circuit Judge,\ndissenting:",
+    "BENHAM, Justice, dissenting.",
+    "White, C. J.,\ndissenting.",
+    "WATSON, Justice (dissenting).",
+    "COPE, J. (dissenting).",
+    "*540B JUSTICE POWELL, with whom THE CHIEF JUSTICE and JUSTICE REHNQUIST join, dissenting.",
+    "Mr. Justice Harlan,\nwhom Mr. Justice Stewart and Mr. Justice White join,\ndissenting.",
+    "*156Justice Blackmun,\ndissenting.",
+    "      ROSS, Circuit Judge, concurring in part and dissenting in part.",
+    "JUSTICE ORWIN, dissenting.",
+])
+def test_dissent_heading_forms_of_real_records(heading):
+    """The heading forms of federal and state records start a dissent (27 of 39 were missed)."""
+    assert _config.DISSENT_RE.search(heading)
+
+
+@_pytest.mark.parametrize("line", [
+    "(Harlan, J., dissenting) (If, in order to insulate",
+    "Marshall, J., dissenting).",
+    "Link, 370 U.S. at 649 (Black, J., dissenting).",
+    "FRIEDMAN, Judge, joins in this dissenting opinion.",
+    "SULLIVAN, J., dissents with separate opinion.",
+    "Justice EAKIN joins this concurring and dissenting opinion.",
+    "Sweeney, J., concurs in the foregoing dissenting opinion.",
+])
+def test_cited_dissents_are_not_headings(line):
+    """A dissent named in a citation or a joining note does not start a dissent span."""
+    assert not _config.DISSENT_RE.search(line)
+
+
+def test_dissent_of_first_copy_does_not_cover_the_second_copy():
+    """A record that holds the ruling twice: the first copy's dissent ends where the copy restarts.
+
+    The second copy has no majority heading. Before, the first dissent ran over it and the
+    second copy's holding was marked dissent (365 F.3d 1108).
+    """
+    from brief_auditor.casedb import CaseDB
+    majority = ("The district court granted summary judgment for the agency on every claim. "
+                "We have reviewed the record with care and find the following facts. ") * 30
+    holding = "We hold that the agency waived the privilege by its disclosure.\n"
+    copy = "SMITH v. JONES\n" + majority + holding + "\n\nKING, Circuit Judge,\ndissenting:\nI would affirm.\n"
+    text = copy + "\n" + copy
+    db = CaseDB([{"case_id": "x", "case_name": "Smith v. Jones", "citations": ["1 F.4th 1"],
+                  "court": "Fourth Circuit", "date_filed": "2020-01-01", "text_status": "available", "text": text}])
+    rec = db.by_id["x"]
+    second_holding = text.rindex("We hold that")
+    first_dissent = text.index("KING, Circuit Judge")
+    assert db.opinion_kind(rec, first_dissent + 40) == "dissent"
+    assert db.opinion_kind(rec, second_holding) == "majority"

@@ -729,3 +729,32 @@ def test_plain_one_sentence_overruling_is_unchanged():
     f = run_checks(it, db, "2026-01-01")
     assert "OVERRULE_CANDIDATE" in codes(f)
     assert next(x.detail for x in f if x.code == "OVERRULE_CANDIDATE").startswith("decided 2025-09-09: We overrule")
+
+
+def test_exact_quote_in_majority_and_in_dissent_is_not_in_dissent():
+    """Words found both in a dissent-marked part and in the majority are the court's words.
+
+    A record that holds the ruling twice can print a majority footnote after the first
+    copy's dissent. The majority copy must win, or a right VERIFIED becomes IN_DISSENT.
+    """
+    from brief_auditor.casedb import CaseDB
+    words = "We hold only that there is a triable issue of fact on intent."
+    text = ("*218 OPINION\nThe facts are these.\nJUSTICE ORWIN, dissenting.\nI would reverse.\n"
+            + words + "\nOPINION\n*219 " + words + "\n")
+    db = CaseDB([{"case_id": "a", "case_name": "Harlow v. Benning", "citations": ["412 Dun. Rep. 3d 218"],
+                  "court": "Supreme Court of Dunmore", "date_filed": "2019-03-11",
+                  "text_status": "available", "text": text}])
+    rec = db.by_id["a"]
+    code, span, _, _ = locate_quote(db, rec, words)
+    assert code == "QUOTE_EXACT" and db.opinion_kind(rec, span[0]) == "majority"
+
+
+def test_dissent_quote_named_as_dissent_is_not_in_dissent(tiny_db):
+    """A brief that quotes a dissent and says so is not misrepresenting the holding."""
+    named = ("\"I would hold that acceptance of rent never waives a breach.\" Harlow v. Benning, "
+             "412 Dun. Rep. 3d 218, 221 (Orwin, J., dissenting).")
+    unnamed = ("\"I would hold that acceptance of rent never waives a breach.\" Harlow v. Benning, "
+               "412 Dun. Rep. 3d 218, 221.")
+    c_named = codes(run_checks(find_items(doc_of(named), tiny_db)[0], tiny_db, "2020-01-01"))
+    c_unnamed = codes(run_checks(find_items(doc_of(unnamed), tiny_db)[0], tiny_db, "2020-01-01"))
+    assert "IN_DISSENT" not in c_named and "IN_DISSENT" in c_unnamed

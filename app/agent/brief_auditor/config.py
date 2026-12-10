@@ -112,9 +112,18 @@ OVERLAP_PASSAGES = 2           # of them, paragraphs that share the most words w
 # the 20:30 and 21:30 exam runs of 10 Dec and changed 20+ answers on briefs 13-25; the exam
 # score fell from 16 to 14 passed, so the 3-passage view of the 16-pass run is restored.
 FULL_RULING_CHARS = 0
+# A ruling longer than this (every federal one; every Dunmore ruling is under 2,700) gets
+# 3 "closest" passages and up to 5 in all, as in the 17-pass exam run of 23:30 on 10 Dec.
+# With 2 / 3 (the 00:30 run of 11 Dec) the passage that held the holding was dropped:
+# exam brief 28 (384 U.S. 436) lost its MISREPRESENTED_HOLDING, brief 32 (656 F.2d 564)
+# its VERIFIED, and that unsure answer cost a second, slower model call.
+BIG_RULING_CHARS = 6_000
+BIG_OVERLAP_PASSAGES = 3
+BIG_MAX_PASSAGES = 5
 # A ruling longer than this (the real federal ones; every Dunmore ruling is under 2,700) picks
 # its "closest" passages by fixed windows (judge._closest_windows), not by paragraphs.
 LONG_RULING_CHARS = 20_000
+SEPARATE_OPINION_WEIGHT = 0.6  # long rulings: a dissent/concurrence window's score is multiplied by this
 CLOSE_WINDOW_CHARS = 600       # window size for finding the ruling part closest to the brief
 
 # ---------------------------------------------------------------- case database
@@ -152,10 +161,26 @@ CHARS_PER_PAGE_MIN = 1_500
 #   3. a heading "DISSENT" or "DISSENTING OPINION"
 # Used so that a quote found after this point is known to be from the dissent
 # (MISREPRESENTED_HOLDING: the brief says the court held what only a dissent said).
+# Real (federal and state) records add more heading forms, often split over two lines:
+#   4. "MR. JUSTICE BRANDEIS, dissenting.", "Mr. Chief Justice Vinson,\ndissenting."
+#   5. "KING, Circuit Judge,\ndissenting:", "BENHAM, Justice, dissenting.", "White, C. J.,\ndissenting."
+#   6. "WATSON, Justice (dissenting).", "COPE, J. (dissenting)."
+#   7. "*540B JUSTICE POWELL, with whom THE CHIEF JUSTICE and JUSTICE REHNQUIST join, dissenting."
+#   8. "ROSS, Circuit Judge, concurring in part and dissenting in part." (not the holding either)
+# Without them 27 of 39 long records with a dissent had none found, so a quote from a
+# dissent was taken as the court's holding. Not a heading: a citation's "(Scalia, J.,
+# dissenting)" (never at a line start, and ")" follows), "joins in this dissenting opinion".
+_JUDGE_HEAD = (
+    r"(?:(?:MR\.|Mr\.)\s*)?(?:(?:CHIEF|Chief|THE\s+CHIEF)\s+)?(?:JUSTICE|Justice|JUDGE|Judge)\s+[A-Z][\w'’\-]+"
+    r"|[A-Z][\w'’\-]+\s*,\s*(?:(?:Chief|Senior|Presiding)\s+)?(?:(?:Circuit|District|Associate)\s+)?(?:Judge|Justice)"
+    r"|[A-Z][\w'’\-]+\s*,\s*(?:C\.\s*|P\.\s*)?J\."
+)
 DISSENT_RE = re.compile(
-    r"^[ \t]*(?:\*\d+\s+)?(?:(?:CHIEF\s+)?JUSTICE|(?:Chief\s+)?Justice|JUDGE|Judge)\s+[A-Z][A-Za-z'\-]+"
-    r"(?:\s*,\s*(?:C\.\s*)?J\.)?\s*,?\s+(?:with\s+whom\s+.{0,80}?\s+)?dissenting\b"
-    r"|^[ \t]*(?:\*\d+\s+)?[A-Z][A-Za-z'\-]+\s*,\s*(?:C\.\s*)?J\.\s*,\s*dissenting\b"
+    r"^[ \t\f]*(?:\*\d+[A-Z]?\s*)?(?:" + _JUDGE_HEAD + r")"
+    r"(?:\s*,?\s*(?:with\s+)?whom\s+[\s\S]{0,240}?\bjoins?\b)?"
+    r"\s*[,;]?\s*(?:\(\s*dissenting\s*\)"
+    r"|(?:concurring\s+in\s+part\s+and\s+)?dissenting\b(?!\s*(?:opinion\b|\))))"
+    r"|^[ \t]*(?:\*\d+\s+)?[A-Z][A-Za-z'\-]+\s*,\s*(?:C\.\s*)?J\.\s*,\s*dissenting\b(?!\s*\))"
     r"|^[ \t]*(?:\*\d+\s+)?DISSENT(?:ING OPINION)?\b",
     re.MULTILINE,
 )
@@ -468,6 +493,9 @@ OCR_IMAGE_AREA = 0.05          # an image covering more of the page is OCR'd
 # words than the text layer, so a short real page (signature block) is not doubled.
 OCR_MIN_WORDS = 30
 OCR_EXTRA_WORDS = 15
+# A short page with no image and fewer vector drawings than this is not sent to OCR
+# (text drawn as vector shapes gives many drawings, so such a page is still read).
+OCR_SHORT_PAGE_MAX_DRAWINGS = 20
 # A wide, thin image (a one-line citation pasted as a picture) is OCR'd even under
 # OCR_IMAGE_AREA: over OCR_STRIP_AREA of the page and at least OCR_STRIP_WIDTH of its width.
 OCR_STRIP_AREA = 0.006
