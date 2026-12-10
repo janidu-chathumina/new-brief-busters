@@ -126,11 +126,12 @@ def main() -> int:
             note += f"error: {st['error']}"
         elif st.get("warnings"):
             note += f"warnings: {st['warnings'][:2]}"
+        gwcol = str(st.get("gateway")) + (f" x{st['gateway_calls']}" if st.get("gateway_calls") else "")
         brief = (q.get("brief_url") or "").rsplit("/", 1)[-1][:26]
         print(f"{time.strftime('%H:%M:%S', time.localtime(r['ts'] / 1000)):<8} {rid[:34]:<34} "
               f"{str(q.get('as_of', '')):<10} {brief:<26} {len(items):>2}  "
               f"{', '.join(f'{k} {n}' for k, n in sorted(v.items()))[:26]:<26} "
-              f"{str(st.get('gateway'))[:14]:<14} {st.get('llm_calls', 0) or 0:>3} {st.get('total') or 0:>5.1f}  {note}")
+              f"{gwcol[:14]:<14} {st.get('llm_calls', 0) or 0:>3} {st.get('total') or 0:>5.1f}  {note}")
     print(f"\nverdicts: {dict(totals)}")
     print(f"gateway:  {dict(gw)}   (\"ok\" = the Gateway tool call worked; Architecture counts these)")
     return 0

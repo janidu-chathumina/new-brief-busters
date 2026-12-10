@@ -245,7 +245,7 @@ def audit(request: dict) -> dict:
     resp, stats = audit_with_stats(request)
     if config.LOG_EXCHANGES:
         try:
-            summary = {k: stats.get(k) for k in ("total", "items", "llm_calls", "gateway", "gateway_error", "ocr_pages", "page_words",
+            summary = {k: stats.get(k) for k in ("total", "items", "llm_calls", "gateway", "gateway_calls", "gateway_error", "ocr_pages", "page_words",
                                                   "warnings", "error", "security", "stages")}
             line = json.dumps({"event": "exchange_response", "request_id": rid, "stats": summary,
                                "response": resp}, ensure_ascii=False)

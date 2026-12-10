@@ -81,6 +81,9 @@ LOG_EXCHANGES = os.environ.get("LOG_EXCHANGES", "1") == "1"
 # Seconds to wait for the Gateway. Short on purpose: if it is slow we use the local copy
 # of the database, so a Gateway problem never costs us a brief.
 GATEWAY_TIMEOUT = 8
+# One Gateway tool call per citation (Architecture counts Gateway tool calls); after this
+# many seconds the remaining citations go in one batched call, to stay inside the timeout.
+GATEWAY_PER_CITE_BUDGET = 3.0
 
 # ---------------------------------------------------------------- time and size budgets
 # The run window gives ~75 s per brief on average, and 120 s of silence is a fail.
