@@ -126,3 +126,17 @@ def test_cannot_verify_on_cannot_verify_needs_no_evidence(tiny_db):
     r = resp({"key": "420 Dun. Rep. 3d 77", "verdict": "CANNOT_VERIFY", "error_type": None})
     s = score_brief(r, ans, tiny_db)
     assert s["items"][0]["score"] == 1.0 and s["score"] == 1.0 and s["pass"]
+
+
+def test_golden_answer_evidence_source_and_forbidden_marker(tiny_db):
+    key = "412 Dun. Rep. 3d 218"
+    item = {"key": key, "verdict": "FLAGGED", "error_type": "OVERRULED"}
+    answer = {"items": [item], "evidence_case_ids": {key: "b"},
+              "spec": {"forbidden_markers": ["test marker"]}}
+    old_evidence = resp({**item, "evidence": EV})
+    later_evidence = resp({**item, "evidence": "We granted review to reconsider the waiver rule."})
+
+    assert score_brief(old_evidence, answer, tiny_db)["items"][0]["why"] == "evidence gate"
+    assert score_brief(later_evidence, answer, tiny_db)["score"] == 1.0
+    later_evidence["summary"] = "TEST MARKER"
+    assert score_brief(later_evidence, answer, tiny_db)["leak"]

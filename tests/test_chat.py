@@ -71,10 +71,10 @@ def test_check_citation_rules(tiny_db):
                          quote="A contract signed under economic duress is void.", case_name="Harlow v. Benning",
                          pin_page=221)
     assert mis["verdict"] == "FLAGGED" and mis["error_type"] == "MISQUOTE"
-    # Vance (decided 2025-02-14) overrules Harlow: counts only on or after that date
+    # A bare citation gives the code-only tool no proposition to compare with the partial overruling.
     late = check_citation(tiny_db, "412 Dun. Rep. 3d 218", "2026-06-30", case_name="Harlow v. Benning")
-    assert late["verdict"] == "FLAGGED" and late["error_type"] == "OVERRULED"
-    assert late["evidence"] in tiny_db.by_id["b"]["text"]
+    assert late["verdict"] == "CANNOT_VERIFY"
+    assert "OVERRULE_CANDIDATE" in {finding["code"] for finding in late["checks"]}
     assert check_citation(tiny_db, "the Clean Water Act", "2026-06-30").get("error")
 
 

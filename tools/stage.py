@@ -140,8 +140,10 @@ def run_judge(request: dict, items, findings, doc: BriefDoc) -> dict:
     from brief_auditor.judge import judge_items
     db, stats = get_db(), {}
     judgements = judge_items(items, findings, db, request["as_of"], time.monotonic() + config.DEADLINE_SECONDS, stats)
-    resp = build_response(items, findings, judgements, db, request["as_of"], doc)
-    out = {"judgements": {k: j and dataclasses.asdict(j) for k, j in judgements.items()}, "response": resp, "stats": stats}
+    assembly = {}
+    resp = build_response(items, findings, judgements, db, request["as_of"], doc, diagnostics=assembly)
+    out = {"judgements": {k: j and dataclasses.asdict(j) for k, j in judgements.items()},
+           "assembly": assembly, "response": resp, "stats": stats}
     stage_file(request, "judge").write_text(json.dumps(out, indent=1))
     return out
 

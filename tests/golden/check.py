@@ -11,7 +11,8 @@ import sys
 from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parent
-DATA = ROOT / "local"
+SETS = {"local": ROOT / "local", "real": ROOT / "real"}
+REAL_PDFS = ROOT.parents[1] / "real-tests"
 DATABASE = ROOT.parents[1] / "practice/brief-auditor/case-database/cases.jsonl"
 JOB_FIELDS = {"task", "request_id", "brief_url", "brief_format", "as_of"}
 ITEM_FIELDS = {"key", "verdict", "error_type", "evidence", "confidence"}
@@ -101,8 +102,8 @@ def comparisons(answer, response, cases):
     return errors
 
 
-def validate(requests, answers, cases):
-    catalog = json.loads((DATA / "catalog.json").read_text(encoding="utf-8"))
+def validate(requests, answers, cases, data, pdf_root):
+    catalog = json.loads((data / "catalog.json").read_text(encoding="utf-8"))
     provenance = catalog["case_database"]
     if (provenance["sha256"], provenance["rulings"]) != (
             sha256(DATABASE.read_bytes()).hexdigest(), len(cases)):
@@ -122,10 +123,12 @@ def validate(requests, answers, cases):
                 or job["as_of"] != entry["as_of"]
                 or job["brief_url"] != f"https://GOLDEN_HOST/{Path(entry['pdf']).name}"):
             raise ValueError(f"Invalid job {request_id}")
-        pdf = DATA / entry["pdf"]
-        with pdf.open("rb") as stream:
-            if stream.read(5) != b"%PDF-":
-                raise ValueError(f"{pdf} is not a PDF")
+        pdf = pdf_root / entry["pdf"]
+        contents = pdf.read_bytes()
+        if not contents.startswith(b"%PDF-"):
+            raise ValueError(f"{pdf} is not a PDF")
+        if "sha256" in entry and sha256(contents).hexdigest() != entry["sha256"]:
+            raise ValueError(f"{pdf} differs from the PDF used to label this job")
         pdfs.add(pdf)
         as_of = date.fromisoformat(job["as_of"])
         answer = answers[request_id]
@@ -177,11 +180,14 @@ def validate(requests, answers, cases):
             raise ValueError(f"{request_id}: {'; '.join(errors)}")
     if (len(requests), len(pdfs), counts) != (catalog["jobs"], catalog["pdfs"], catalog["findings"]):
         raise ValueError("Catalog counts disagree with the fixtures")
+    if pdf_root == REAL_PDFS and pdfs != set(pdf_root.glob("*.pdf")):
+        raise ValueError("The real golden set and real-tests PDFs differ")
     return len(pdfs), sum(counts.values())
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--set", choices=SETS, default="local", help="golden set to use")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("validate", help="check fixture integrity and run all reference responses")
     emit = commands.add_parser("requests", help="print replay-ready requests as JSONL")
@@ -192,8 +198,10 @@ def main():
     compare.add_argument("request_id")
     compare.add_argument("response", help="response JSON file or - for standard input")
     args = parser.parse_args()
+    data = SETS[args.set]
+    pdf_root = REAL_PDFS if args.set == "real" else data
     try:
-        requests = read_jsonl(DATA / "requests.jsonl", "request_id")
+        requests = read_jsonl(data / "requests.jsonl", "request_id")
         if args.command == "requests":
             parts = urlsplit(args.base_url)
             local_http = parts.scheme == "http" and parts.hostname in {"localhost", "127.0.0.1", "::1"}
@@ -212,10 +220,10 @@ def main():
                 print(json.dumps(job))
             return 0
 
-        answers = read_jsonl(DATA / "answers.jsonl", "request_id")
+        answers = read_jsonl(data / "answers.jsonl", "request_id")
         cases = read_jsonl(DATABASE, "case_id")
         if args.command == "validate":
-            pdfs, findings = validate(requests, answers, cases)
+            pdfs, findings = validate(requests, answers, cases, data, pdf_root)
             print(f"Validated {len(requests)} jobs, {pdfs} PDFs, {findings} expected items and {len(cases)} source rulings.")
             return 0
         if args.request_id not in answers:

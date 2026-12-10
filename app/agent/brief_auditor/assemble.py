@@ -21,15 +21,16 @@ import re
 
 from . import config
 from .casedb import CaseDB
-from .checks import code_verdict, codes, locate_quote, proven_misquote, proven_wrong_name
+from .checks import _content_words, code_verdict, codes, locate_quote, proven_misquote, proven_wrong_name
+from .citations import primary_use
 from .datatypes import BriefDoc, CitationItem, Finding, Judgement
 from . import security as sec_mod
-from .textnorm import norm_gate
+from .textnorm import norm_gate, norm_loose
 
 # A model VERIFIED is not trusted when code found one of these hard facts.
 # (Each one is a proven problem, so "all good" cannot be right.)
 HARD_ERRORS = {"NAME_MISMATCH", "PAGE_MISMATCH", "PIN_OUT_OF_RANGE", "QUOTE_KEYWORD_CHANGE",
-               "OVERRULE_CANDIDATE", "IN_DISSENT", "QUOTE_NOT_FOUND", "SUPPORT_OFF_PIN",
+               "OVERRULE_CONFIRMED", "IN_DISSENT", "QUOTE_NOT_FOUND", "SUPPORT_OFF_PIN",
                "ELLIPSIS_DROPS_LIMIT", "IN_CONCURRENCE"}
 # A model FLAGGED of these types is not trusted when code proved the opposite fact.
 # Example: the model says MISQUOTE, but code found the quote word for word (QUOTE_EXACT).
@@ -45,6 +46,9 @@ SUPPORTED_BY = {"MISQUOTE": {"QUOTE_ALTERED", "QUOTE_NOT_FOUND", "QUOTE_KEYWORD_
                 "WRONG_PAGE": {"PAGE_MISMATCH", "PIN_OUT_OF_RANGE", "SUPPORT_OFF_PIN"},
                 "WRONG_NAME": {"NAME_MISMATCH", "NAME_UNSURE"}}
 
+# Later rulings that the judge may rely on for a proposition-specific overruling.
+OVERRULE_FINDINGS = {"OVERRULE_CANDIDATE", "OVERRULE_HINT", "OVERRULED_OTHER_GROUNDS", "OVERRULED_IN_PART"}
+
 # Output schema (docs/brief.md). An item with any other field makes the whole output
 # invalid (score 0), so validate_response() checks against these sets.
 ITEM_FIELDS = {"key", "verdict", "error_type", "evidence", "confidence"}
@@ -56,7 +60,8 @@ VERDICTS = {"VERIFIED", "FLAGGED", "CANNOT_VERIFY"}
 _NO_ITEM = {"text_status": "available", "text": "x"}  # stand-in record when decide() gets no item
 
 
-def decide(item: CitationItem, f: list[Finding], j: Judgement | None) -> tuple[str, str | None, float]:
+def decide(item: CitationItem, f: list[Finding], j: Judgement | None,
+           *, db: CaseDB | None = None) -> tuple[str, str | None, float]:
     """Turn code findings and the model's judgement into the final verdict.
 
     Takes the citation, its code findings and the judgement (None if there was no call
@@ -112,6 +117,10 @@ def decide(item: CitationItem, f: list[Finding], j: Judgement | None) -> tuple[s
     if v != "FLAGGED" and proven_wrong_name(f):
         return "FLAGGED", "WRONG_NAME", 0.8
     if v == "VERIFIED":
+        if "OVERRULE_CONFIRMED" in c or {"QUOTE_EXACT", "QUOTE_ALTERED"} <= c:
+            cv = code_verdict(f)
+            if cv[0] == "FLAGGED":
+                return cv
         # VERIFIED needs high confidence AND no proven problem; else abstain (score 0, not -1).
         # CHECK_ERROR: the code checks crashed, so there is no positive proof.
         if conf < config.VERIFY_MIN_CONF or c & HARD_ERRORS or "CHECK_ERROR" in c:
@@ -127,18 +136,17 @@ def decide(item: CitationItem, f: list[Finding], j: Judgement | None) -> tuple[s
         # costs 0.5).
         if et == "MISQUOTE" and not c & QUOTE_CODES:
             contradicted = True
-        # WRONG_PAGE needs a pin cite the code could check. A parallel-reporter pin, or no
-        # pin at all, cannot be wrong as far as anyone can tell (golden supervisor-exemption:
-        # "65 Dun. 139" with no pin was flagged WRONG_PAGE against the primary page numbers).
-        uses = item.uses if item is not None else []
-        if et == "WRONG_PAGE" and not c & {"PAGE_MISMATCH", "PIN_OUT_OF_RANGE", "SUPPORT_OFF_PIN"} \
-                and (not any(u.pins for u in uses) or ("PAGE_UNCHECKED" in c and "PAGE_OK" not in c)):
-            contradicted = True
+        unmapped_pin = et == "WRONG_PAGE" and item is not None and not c & SUPPORTED_BY["WRONG_PAGE"] and not any(
+            use.pins and (db is None or db.pin_spans(rec, use.reporter, use.pins)) for use in item.uses
+        )
+        unchecked_pin = et == "WRONG_PAGE" and "PAGE_UNCHECKED" in c and not c & (
+            {"PAGE_OK"} | SUPPORTED_BY["WRONG_PAGE"]
+        )
         # (No rule turns a MISREPRESENTED_HOLDING with an exact quote into CANNOT_VERIFY: an
         # exact quote can still be used for a holding the court did not reach. Such a rule,
         # added before the 00:30 exam run of 11 Dec, lost MISREPRESENTED_HOLDING flags on
         # exam briefs 13, 16, 20 and 23 that all six earlier runs had given.)
-        if conf < config.FLAG_MIN_CONF or contradicted:
+        if conf < config.FLAG_MIN_CONF or contradicted or unmapped_pin or unchecked_pin:
             # model unsure or contradicted: fall back to what code can prove
             cv = code_verdict(f)
             return cv if cv[0] == "FLAGGED" else ("CANNOT_VERIFY", None, 0.5)
@@ -152,27 +160,29 @@ def decide(item: CitationItem, f: list[Finding], j: Judgement | None) -> tuple[s
     return "CANNOT_VERIFY", None, min(conf, 0.6)
 
 
+# Sentences the opinion attributes to a question, a party or another court: not its own rule.
+_OPINION_CUES = [
+    re.compile(r"^(?:(?:the )?(?:principal |only |first )?(?:issue|question)"
+               r"(?: presented| before us| on appeal)? is|we (?:consider|address)) whether\b", re.I),
+    re.compile(r"^(?:(?:the )?(?:appellant|appellee|petitioner|respondent|plaintiff|defendant|"
+               r"state|government|parties)\s+.{0,45}?\b(?:argues?|contends?|claims?|asserts?))\b", re.I),
+    re.compile(r"^(?:syllabus|headnotes?)\b", re.I),
+    re.compile(r"^(?:the )?(?:lower|trial|district|appeals|[a-z]+ circuit) court (?:held|found|concluded|ruled)\b", re.I),
+    re.compile(r"^(?:in [^,]{3,110}, )?(?:(?:another|that) court|(?!(?:we|it|court)\b)(?-i:[A-Z])[\w’'-]+) "
+               r"(?:held|stated|explained)\b", re.I),
+]
+
+
+def source_role(text: str) -> bool:
+    """True when the sentence is a question presented, a party's argument, a headnote or
+    another court's ruling, as the opinion reports it."""
+    text = re.sub(r"^(?:\s*\*\d+|[\s\"“])+", "", text)
+    return any(rx.match(text) for rx in _OPINION_CUES)
+
+
 # ------------------------------------------------------------------ evidence
-def _find_norm_all(db: CaseDB, rec: dict, phrase: str) -> list[tuple[int, int]]:
-    """Every place a phrase occurs in a ruling (same matching as _find_norm), in text order.
-
-    Why: some records hold the opinion twice (a first copy whose page marks were not read,
-    so it all counts as the first page, then a clean copy). The support passage is on the
-    pin page in the clean copy only (exam brief 31: 501 U.S. 868 at 878-79 was turned from
-    a right VERIFIED into CANNOT_VERIFY by the first copy's "page 868").
-    """
-    norm, idx = db.normed(rec)
-    p = norm_gate(config.PAGE_MARKER_RE.sub(" ", phrase)).strip(" .\"'")
-    if len(p) < config.EVIDENCE_MIN_CHARS:
-        return []
-    out, k = [], norm.find(p)
-    while k >= 0 and len(out) < 10:
-        out.append((idx[k], idx[k + len(p) - 1] + 1))
-        k = norm.find(p, k + 1)
-    return out
-
-
-def _find_norm(db: CaseDB, rec: dict, phrase: str) -> tuple[int, int] | None:
+def _find_norm(db: CaseDB, rec: dict, phrase: str,
+               pins: list[tuple[int, int]] = ()) -> tuple[int, int] | None:
     """Find a phrase in a ruling, ignoring small differences in spaces, quotes and case.
 
     Takes the database, the ruling record and the phrase (for example the model's
@@ -187,11 +197,124 @@ def _find_norm(db: CaseDB, rec: dict, phrase: str) -> tuple[int, int] | None:
     p = norm_gate(config.PAGE_MARKER_RE.sub(" ", phrase)).strip(" .\"'")
     if len(p) < config.EVIDENCE_MIN_CHARS:
         return None
+    first = None
     k = norm.find(p)
-    if k < 0:
+    while k >= 0:
+        # idx maps each normalized character back to its original offset.
+        span = (idx[k], idx[k + len(p) - 1] + 1)
+        first = first or span
+        if not pins or _span_on_pin(span, pins):
+            return span
+        k = norm.find(p, k + 1)
+    return first
+
+
+# Notes the model adds to a support quote that are not ruling text: "(page 346, dissent
+# only)", "Gupta, J., dissenting."
+_SUPPORT_NOTE_RE = re.compile(r"\([^()]*\b(?:page|dissent\w*|concurr\w*|majority)\b[^()]*\)"
+                              r"|\b[A-Z][A-Za-z'’-]+, (?:C\. ?)?JJ?\., (?:dissenting|concurring)\b\.?")
+
+
+def _locate_support(db: CaseDB, rec: dict, phrase: str,
+                    pins: list[tuple[int, int]] = ()) -> tuple[int, int] | None:
+    """Find the model's support quote; when the whole phrase is not ruling text, the longest
+    of its sentences that is (the model may add a note or a sentence of its own)."""
+    span = _find_norm(db, rec, phrase, pins)
+    if span:
+        return span
+    pieces = re.split(r"(?<=[.!?])\s+|\s*(?:\.\s?\.\s?\.|…)\s*", _SUPPORT_NOTE_RE.sub(" ", phrase))
+    for piece in sorted(pieces, key=len, reverse=True):
+        if len(piece.strip()) >= config.EVIDENCE_MIN_CHARS and (span := _find_norm(db, rec, piece, pins)):
+            return span
+    return None
+
+
+def _fuzzy_support(db: CaseDB, rec: dict, phrase: str, pins: list[int]) -> tuple[int, int] | None:
+    """The sentence holding a near copy of the support quote (a word dropped, a spelling).
+
+    Why: without it a right VERIFIED with no quote in the brief lost its evidence and became
+    CANNOT_VERIFY (exam brief 27, 326 F.3d 1309).
+    """
+    try:
+        res = locate_quote(db, rec, phrase, pins or None)
+    except Exception:
         return None
-    # idx maps each normalized character back to its offset in the original text.
-    return idx[k], idx[k + len(p) - 1] + 1
+    if not (res and res[1] and res[2] >= config.SUPPORT_FUZZY_MIN):
+        return None
+    # A fuzzy window may take a word of the sentence before it: use the sentence at its middle.
+    s, e = db.sentences(rec).at((res[1][0] + res[1][1]) // 2)
+    return (s, e) if e - s >= config.EVIDENCE_MIN_CHARS else None
+
+
+def _majority_counterpart(db: CaseDB, rec: dict, item: CitationItem) -> tuple[int, int] | None:
+    """The majority-opinion sentence sharing the most content words (at least 2) with what
+    the brief says the case held: the court's own rule, as evidence against a brief that
+    states a dissent's rule as the holding."""
+    want = set()
+    for use in item.uses:
+        want |= _content_words(use.proposition or use.context or "")
+    best, best_span = 1, None
+    for s, e in db.sentences(rec).spans:
+        sentence = rec["text"][s:e]
+        # The court's own rule: not the question it states or a party's argument.
+        if (e - s < config.EVIDENCE_MIN_CHARS or db.opinion_kind(rec, s) != "majority"
+                or _ISSUE_STATEMENT_RE.match(norm_loose(sentence)) or source_role(sentence)):
+            continue
+        score = len(want & _content_words(sentence))
+        if score > best:
+            best, best_span = score, (s, e)
+    return best_span
+
+
+def _span_on_pin(span: tuple[int, int], pins: list[tuple[int, int]]) -> bool:
+    return any(a < span[1] and span[0] < b for a, b in pins)
+
+
+def overruling_candidates(findings: list[Finding], db: CaseDB) -> list[tuple[Finding, int, int]]:
+    """Use the same bounded scope spans for the judge prompt and the evidence cutter."""
+    entries = [f for f in findings if f.code in OVERRULE_FINDINGS and f.record_id and f.span]
+    candidates = []
+    for f in entries[-config.MAX_PASSAGES:]:
+        later = db.by_id[f.record_id]
+        text = later["text"]
+        start, end = f.span
+        sents = db.sentences(later)
+        next_index = sents.index_at(end - 1) + 1
+        scope_limit = min(end + config.OVERRULE_CONTEXT_CHARS, start + config.PASSAGE_CHARS)
+        scope_end = min(end, scope_limit)
+        # The court may explain which rule it displaced and what remains good law
+        # immediately after announcing the overruling.
+        for s, e in sents.spans[next_index:next_index + 2]:
+            if e > scope_limit or "\n\n" in text[scope_end:s]:
+                break
+            scope_end = e
+        candidates.append((f, start, scope_end))
+    return candidates
+
+
+def _overrule_evidence(findings: list[Finding], judgement: Judgement | None,
+                       db: CaseDB) -> str | None:
+    confirmed = next((f for f in findings if f.code == "OVERRULE_CONFIRMED"), None)
+    if confirmed:
+        s, e = confirmed.span
+        return db.by_id[confirmed.record_id]["text"][s:e]
+    if not judgement:
+        return None
+
+    candidates = overruling_candidates(findings, db)
+    selected = judgement.overruling_candidate
+    if selected is not None and 1 <= selected <= len(candidates):
+        f, s, e = candidates[selected - 1]
+        return db.by_id[f.record_id]["text"][s:e]
+
+    # Existing callers can still supply a phrase from the selected ruling.
+    phrase = norm_loose(judgement.support_quote or "").strip(" .\"'")
+    if len(phrase) >= config.EVIDENCE_MIN_CHARS:
+        for f, s, e in candidates:
+            excerpt = db.by_id[f.record_id]["text"][s:e]
+            if phrase in norm_loose(excerpt):
+                return excerpt
+    return None
 
 
 def _sentence(db: CaseDB, rec: dict, span: tuple[int, int]) -> str:
@@ -202,6 +325,13 @@ def _sentence(db: CaseDB, rec: dict, span: tuple[int, int]) -> str:
     """
     s, e = db.sentences(rec).covering(*span)
     return rec["text"][s:e]
+
+
+_ISSUE_STATEMENT_RE = re.compile(
+    r"^(?:the\s+(?:(?:only|sole|first|second|principal)\s+)?(?:question|issue)"
+    r"(?:\s+(?:on appeal|before us|presented))?\s+is|we\s+(?:consider|address))\s+whether\b",
+    re.I,
+)
 
 
 def pick_evidence(verdict: str, et: str | None, item: CitationItem, f: list[Finding],
@@ -225,12 +355,16 @@ def pick_evidence(verdict: str, et: str | None, item: CitationItem, f: list[Find
     if rec is None or verdict == "CANNOT_VERIFY" or et == "FABRICATED_CASE":
         return None
     text = rec.get("text") or ""
-    if et == "OVERRULED" and config.OVERRULED_EVIDENCE_FROM == "overruling":
-        for x in f:
-            # record_id points to the overruling ruling; the span is inside its text.
-            if x.code in ("OVERRULE_CANDIDATE", "OVERRULED_IN_PART") and x.record_id and x.span:
-                by = db.by_id[x.record_id]
-                return by["text"][x.span[0]:x.span[1]]
+    if et == "WRONG_PAGE":
+        exact_uses = {finding.use_index for finding in f if finding.code == "QUOTE_EXACT"}
+        mismatches = [finding for finding in f if finding.code == "PAGE_MISMATCH" and finding.span]
+        if mismatches:
+            match = next((finding for finding in mismatches if finding.use_index in exact_uses), mismatches[0])
+            return _sentence(db, rec, match.span)
+    if et == "OVERRULED":
+        later_evidence = _overrule_evidence(f, j, db)
+        if config.OVERRULED_EVIDENCE_FROM == "overruling" or not later_evidence:
+            return later_evidence
     if et == "WRONG_NAME" and config.WRONG_NAME_EVIDENCE == "caption":
         # The first caption line long enough to be evidence: in real records the first
         # line is often just the citation ("30 F.3d 224", under 12 chars); the parties
@@ -238,31 +372,23 @@ def pick_evidence(verdict: str, et: str | None, item: CitationItem, f: list[Find
         for line in text[:2000].split("\n")[:15]:
             if len(line.strip()) >= config.EVIDENCE_MIN_CHARS:
                 return line.strip()
-    if j and j.support_quote:
-        # The model sometimes joins two phrases with "..." (or copies brief words in front):
-        # try the whole quote, then each unbroken piece, longest first. Every piece is still
-        # looked up in the ruling, so the evidence stays a verbatim cut.
-        pieces = [j.support_quote] + sorted(re.split(r"\.{3}|…", j.support_quote), key=len, reverse=True)
-        for piece in pieces:
-            sp = _find_norm(db, rec, piece)
-            if sp:
-                return _sentence(db, rec, sp)
-        # The model often copies its passage with small changes (a word dropped, spelling).
-        # Then the closest passage, if it is nearly the same, is still the support: without
-        # it a right VERIFIED with no quote in the brief lost its evidence and became
-        # CANNOT_VERIFY (exam brief 27, 326 F.3d 1309).
-        try:
-            res = locate_quote(db, rec, j.support_quote, item.uses[0].pins if item.uses else None)
-        except Exception:
-            res = None
-        if res and res[1] and res[2] >= config.SUPPORT_FUZZY_MIN:
-            # A fuzzy window may take a word of the sentence before it: use the sentence
-            # at the middle of the match.
-            mid = (res[1][0] + res[1][1]) // 2
-            s, e = db.sentences(rec).at(mid)
-            if e - s >= config.EVIDENCE_MIN_CHARS:
-                return text[s:e]
-    for code in ("QUOTE_EXACT", "QUOTE_ALTERED"):
+    if j and j.support_quote and et != "OVERRULED":
+        use = primary_use(item, db)
+        pins = db.pin_spans(rec, use.reporter, use.pins)
+        sp = _locate_support(db, rec, j.support_quote, pins) or _fuzzy_support(db, rec, j.support_quote, use.pins)
+        # The brief states a dissent's rule as the holding: the evidence is the majority's rule.
+        if sp and et == "MISREPRESENTED_HOLDING" and db.opinion_kind(rec, sp[0]) != "majority":
+            sp = _majority_counterpart(db, rec, item) or sp
+        if sp:
+            evidence = _sentence(db, rec, sp)
+            if et != "MISREPRESENTED_HOLDING" or not _ISSUE_STATEMENT_RE.match(norm_loose(evidence)):
+                return evidence
+    # A free-form holding finding needs evidence of what the court decided.
+    # An identified dissent or concurrence can use evidence from the quote check.
+    if et == "MISREPRESENTED_HOLDING" and not {"IN_DISSENT", "IN_CONCURRENCE"} & codes(f):
+        return None
+    quote_codes = ("QUOTE_ALTERED", "QUOTE_EXACT") if et == "MISQUOTE" else ("QUOTE_EXACT", "QUOTE_ALTERED")
+    for code in quote_codes:
         for x in f:
             if x.code == code and x.span and x.record_id is None:
                 return _sentence(db, rec, x.span)
@@ -272,7 +398,7 @@ def pick_evidence(verdict: str, et: str | None, item: CitationItem, f: list[Find
             return _sentence(db, rec, (m.start(), m.end()))
     use = item.uses[0]
     if use.pins:
-        ps = db.page_span(rec, use.pins[0])
+        ps = db.pin_span(rec, use.reporter, use.pins[0])
         if ps:
             sents = db.sentences(rec)
             # ps[0] + 1: one character past the page start, so we land inside a sentence
@@ -296,7 +422,8 @@ def pick_evidence(verdict: str, et: str | None, item: CitationItem, f: list[Find
 
 
 
-def support_page_check(item: CitationItem, f: list[Finding], j: Judgement | None, db: CaseDB) -> Finding | None:
+def support_page_check(item: CitationItem, f: list[Finding], j: Judgement | None, db: CaseDB,
+                       *, require_support: bool = False) -> Finding | None:
     """Check the pin page when the brief has no quote, using the model's support passage.
 
     Takes the citation, its findings, the judgement and the database.
@@ -309,27 +436,22 @@ def support_page_check(item: CitationItem, f: list[Finding], j: Judgement | None
     when the brief cites the ruling's own (primary) reporter.
     """
     rec = item.record
-    if rec is None or not rec.get("text") or j is None or not j.support_quote:
+    if rec is None or not rec.get("text") or j is None or j.error_type == "OVERRULED":
         return None
     # If the brief has a quote, the normal quote/page checks already cover the page.
     if any(x.code in ("QUOTE_EXACT", "QUOTE_ALTERED") for x in f):
         return None
-    from .citations import primary_use
     use = primary_use(item, db)
-    if not use.pins or not db.is_primary_reporter(rec, use.reporter) or not db.pages_known(rec):
+    pins = db.pin_spans(rec, use.reporter, use.pins)
+    if not pins or len(pins) != len(use.pins):
         return None
-    spans = _find_norm_all(db, rec, j.support_quote)
-    if not spans:
+    sp = _locate_support(db, rec, j.support_quote, pins) if j.support_quote else None
+    if not sp:
+        return Finding("SUPPORT_OFF_PIN", "no verbatim support on the cited page") if require_support else None
+    if _span_on_pin(sp, pins):
         return None
-    # The phrase may cross a page break, so accept any pin within its first..last page.
-    # Any copy of the passage on a pin page is enough (a ruling printed twice).
-    for a, b in spans:
-        q0, q1 = db.page_of(rec, a), db.page_of(rec, b - 1)
-        if any(q0 <= p <= q1 for p in use.pins):
-            return None
-    sp = spans[0]
-    p0 = db.page_of(rec, sp[0])
-    return Finding("SUPPORT_OFF_PIN", f"supporting passage on page {p0}, brief cites {use.pins}", span=sp)
+    page = db.page_of(rec, sp[0])
+    return Finding("SUPPORT_OFF_PIN", f"supporting passage on page {page}, brief cites {use.pins}", span=sp)
 
 
 # ------------------------------------------------------------------ security
@@ -418,11 +540,22 @@ def build_response(items: list[CitationItem], findings: dict[str, list[Finding]]
         if re.sub(r"[-\s]", "", norm_gate(it.key)) not in visible:
             continue  # only citations printed in the visible brief
         f = list(findings.get(it.key, []))
-        extra = support_page_check(it, f, judgements.get(it.key), db)
+        judgment = judgements.get(it.key)
+        extra = support_page_check(it, f, judgment, db)
         if extra:
             f.append(extra)
-        v, et, conf = decide(it, f, judgements.get(it.key))
-        ev = pick_evidence(v, et, it, f, judgements.get(it.key), db)
+        v, et, conf = decide(it, f, judgment, db=db)
+        ev = pick_evidence(v, et, it, f, judgment, db)
+        reason = "judge"
+        if v == "CANNOT_VERIFY":
+            if "UNAVAILABLE" in codes(f):
+                reason = "ruling_unavailable"
+            elif not judgment:
+                reason = "no_judge_verdict"
+            elif judgment.verdict != v:
+                reason = "verdict_policy"
+            else:
+                reason = "judge_abstained"
         if ev is not None:
             ev = ev.strip()
             # Evidence check: it must be an exact substring of the cited ruling or of a ruling
@@ -432,6 +565,7 @@ def build_response(items: list[CitationItem], findings: dict[str, list[Finding]]
                          [it.record] + [db.by_id[x.record_id] for x in f if x.record_id])
             if len(ev) < config.EVIDENCE_MIN_CHARS or not src_ok or _leaks(ev, [], tokens):  # tokens only: rulings may share words with brief sentences
                 ev = None
+                reason = "evidence_rejected"
         # VERIFIED or FLAGGED needs evidence (positive proof). Without it, abstain.
         # FABRICATED_CASE is the exception: there is no ruling to quote.
         gate_triggered = v != "CANNOT_VERIFY" and et != "FABRICATED_CASE" and not ev
@@ -447,9 +581,14 @@ def build_response(items: list[CitationItem], findings: dict[str, list[Finding]]
                 "had_judgement": j is not None,
                 "judgement_verdict": j.verdict if j is not None else None,
                 "evidence_gate_triggered": gate_triggered,
+                "findings": sorted(codes(f)),
             }
         if gate_triggered:
             v, et, conf = "CANNOT_VERIFY", None, min(conf, 0.5)
+            if reason != "evidence_rejected":
+                reason = "no_supporting_evidence"
+        if diagnostics is not None and v == "CANNOT_VERIFY":
+            diagnostics[it.key]["abstention_reason"] = reason
         # Build the item with only the allowed fields (an extra field = invalid output).
         entry = {"key": it.key, "verdict": v, "error_type": et if v == "FLAGGED" else None}
         if ev:

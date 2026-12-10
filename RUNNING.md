@@ -88,3 +88,36 @@ python -m pytest -q                         # 78 tests, offline (mock judge, no 
 ```
 
 The test for `tools.stage` runs the three steps on brief 1 with the mock judge and is skipped if `fixtures/cases.jsonl` is missing.
+
+## Hybrid verdicts and replay
+
+`JUDGE_STRATEGY=hybrid` resolves established findings in code and sends unresolved comparisons to the model.
+The hybrid verifier uses Bedrock. `HYBRID_MODEL_ID` selects the inference profile and defaults to
+`global.openai.gpt-5.6-sol`. Use `JUDGE_STRATEGY=model` to run the original model judgement path with
+the configured `LLM_PROVIDER`.
+The hybrid verifier makes one evidence recheck when time permits. It copies evidence from the selected ruling
+offsets and abstains when the supplied comparison remains unsupported.
+
+Generate the scoped overruling dataset from the same case file the runtime will load:
+
+```bash
+python -m tools.build_overrule_map --cases fixtures/cases.jsonl --scope-out runs/overrule_index.json
+export OVERRULE_INDEX_PATH="$PWD/runs/overrule_index.json"
+```
+
+The loader also finds `overrule_index.json` beside the case file. The index includes the case file's SHA-256
+and verbatim source offsets so a stale index can be regenerated from the rulings. For verified parallel page
+maps, a case record can supply `verified_page_spans` keyed by registered citation and then by pinpoint page.
+Each value is a reviewed, half-open `[start, end]` range into that record's ruling text.
+
+With AWS credentials configured, replay the same golden text and fixture PDFs through each strategy:
+
+```bash
+for strategy in model hybrid; do
+  OCR_MODE=off python -m tools.eval.run --set fixtures --golden-text --real --strategy "$strategy"
+  OCR_MODE=off python -m tools.eval.run --set fixtures --real --strategy "$strategy"
+done
+```
+
+Omit `--real` for an offline replay. The runner reports false flags, missed errors, invalid replies, model calls,
+and p95 latency. Give `--price-per-million INPUT OUTPUT` for single-model runs with known prices.

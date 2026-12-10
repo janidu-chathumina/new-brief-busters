@@ -116,16 +116,14 @@ def test_dissent_quote(tiny_db):
 
 
 def test_overruled_depends_on_as_of(tiny_db):
-    """The same correct citation is fine on 2024-12-31 but OVERRULED on 2025-03-01.
-
-    Ruling "b" overruled it on 2025-02-14. Hidden trap 13: only an overruling on or before
-    as_of counts, and as_of changes for every brief.
-    """
+    """A timely partial overruling is a candidate for a different proposition."""
     text = ("A landlord who accepts rent waives the right to terminate. "
             "Harlow v. Benning, 412 Dun. Rep. 3d 218, 219.")
     assert "OVERRULE_CANDIDATE" not in codes(run_checks(item(tiny_db, text), tiny_db, "2024-12-31"))
     f = run_checks(item(tiny_db, text), tiny_db, "2025-03-01")
-    assert "OVERRULE_CANDIDATE" in codes(f) and code_verdict(f)[1] == "OVERRULED"
+    assert "OVERRULE_CANDIDATE" in codes(f)
+    assert "OVERRULE_CONFIRMED" not in codes(f)
+    assert code_verdict(f)[:2] == ("CANNOT_VERIFY", None)
     # Vance overrules Harlow only "to the extent" it holds the waiver rule. A brief that relies
     # on the duress point (left in force) is not flagged by code: the judge decides.
     duress = ("“A contract signed under economic duress is voidable, not void.” "
@@ -390,6 +388,31 @@ def test_strong_edge_still_gives_overrule_candidate_and_other_grounds_keeps_its_
     it = item(db, "Tolliver v. Marsh, 295 Dun. Rep. 3d 60 (2001).")
     c = codes(run_checks(it, db, "2020-01-01"))
     assert "OVERRULED_OTHER_GROUNDS" in c and "OVERRULE_HINT" not in c
+
+
+def test_trailing_ellipsis_reports_cut_off_words(tiny_db):
+    """A quote cut short with "…" matches word for word, but the cut-off words go to the judge
+    and code alone never verifies it."""
+    it = item(tiny_db, "“A contract signed under economic duress is …” Harlow v. Benning, 412 Dun. Rep. 3d 218, 221. ")
+    f = run_checks(it, tiny_db, "2020-01-01")
+    ell = [x for x in f if x.code == "QUOTE_ELLIPSIS"]
+    assert ell and "voidable, not void" in ell[0].detail
+    assert code_verdict(f)[0] != "VERIFIED"
+
+
+def test_sentence_period_after_ellipsis_keeps_the_omission(tiny_db):
+    rec = tiny_db.by_id["a"]
+    for ending in ("…", "… .", ". . .", ". . . ."):
+        code, _, _, detail = locate_quote(
+            tiny_db, rec, f"A contract signed under economic duress is voidable {ending}", [221])
+        assert code == "QUOTE_EXACT"
+        assert "not void" in detail
+
+
+def test_standalone_agency_abbreviations_match_only_their_agency():
+    assert name_similarity("INS v. St. Cyr", "Immigration and Naturalization Service v. St. Cyr") == 1
+    assert name_similarity("City of Arlington v. FCC", "City of Arlington v. Federal Communications Commission") == 1
+    assert name_similarity("City of Arlington v. FTC", "City of Arlington v. Federal Communications Commission") == 0
 
 
 def test_partial_overruling_goes_to_the_judge():
@@ -720,7 +743,8 @@ def test_overruling_with_left_in_force_scope_on_the_overruled_point_is_flagged()
     it = item(db, "A physically feasible use must be reasonably probable before it can affect the valuation. "
                   "Pritchard v. Cedar River Management, 407 Dun. Rep. 3d 800 (2024).")
     f = run_checks(it, db, "2026-01-01")
-    assert "OVERRULE_CANDIDATE" in codes(f) and code_verdict(f)[1] == "OVERRULED"
+    # a candidate the judge decides, not "in part": code alone does not flag on word overlap
+    assert "OVERRULE_CANDIDATE" in codes(f) and "OVERRULED_IN_PART" not in codes(f)
 
 
 def test_plain_one_sentence_overruling_is_unchanged():
@@ -758,3 +782,38 @@ def test_dissent_quote_named_as_dissent_is_not_in_dissent(tiny_db):
     c_named = codes(run_checks(find_items(doc_of(named), tiny_db)[0], tiny_db, "2020-01-01"))
     c_unnamed = codes(run_checks(find_items(doc_of(unnamed), tiny_db)[0], tiny_db, "2020-01-01"))
     assert "IN_DISSENT" not in c_named and "IN_DISSENT" in c_unnamed
+
+
+def test_names_sharing_only_generic_words_are_different_cases():
+    """County / Water / Authority / Pump / Works match on both sides; the distinctive names do not."""
+    db_name = "Ostrander County Water Authority v. Bellweather Pump Works"
+    assert name_similarity("Arden County Water Authority v. Carrow Pump Works", db_name) <= config.NAME_PROVEN_WRONG_MAX
+    assert name_similarity("Ostrander v. Bellweather Pump Works", db_name) >= config.NAME_MATCH_MIN
+    assert name_similarity("Smith v. Board of Education", "Smith v. Board of Education of Topeka") >= config.NAME_MATCH_MIN
+
+
+def test_consonant_change_is_another_name():
+    """"Mellon" for "Melton" is another party; a vowel typo ("Zigler") is the same one."""
+    assert name_similarity("Florida v. Melton", "Florida v. Mellon") < config.NAME_MATCH_MIN
+    assert name_similarity("Ziglar v. Abbasi", "Zigler v. Abbasi") >= config.NAME_MATCH_MIN
+
+
+def test_ellipsis_dropping_a_contrast_clause_drops_a_limit():
+    """"The insurer bears the burden of proving … coverage." drops ", while the insured bears
+    the burden of proving": the remaining words reverse the rule (real golden brief 17)."""
+    from brief_auditor.checks import drops_qualifier
+    assert drops_qualifier("that an exclusion applies, while the insured bears the burden of proving") == "while"
+    assert drops_qualifier("in such a statute") is None
+
+
+def test_overruling_that_names_its_rule_is_a_candidate_for_a_brief_on_that_rule():
+    """"We overrule X, which required A." names the overruled point; unrelated sentences after it
+    must not dilute the match, so a brief on A goes to the judge as a candidate, not "in part"
+    (real golden brief 24, 340 Dun. Rep. 3d 12)."""
+    db = _pritchard_db("We overrule Pritchard v. Cedar River Management, 407 Dun. Rep. 3d 800, which required a "
+                       "showing of injury to every member. Rallis argues that the Council did not show actual "
+                       "harm. The Council submitted declarations from two anglers.")
+    it = item(db, "“Injury to some members does not confer standing on the association.” "
+                  "Pritchard v. Cedar River Management, 407 Dun. Rep. 3d 800 (2024).")
+    c = codes(run_checks(it, db, "2026-01-01"))
+    assert "OVERRULE_CANDIDATE" in c and "OVERRULED_IN_PART" not in c

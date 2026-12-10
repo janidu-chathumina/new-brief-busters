@@ -618,3 +618,10 @@ def test_dissent_of_first_copy_does_not_cover_the_second_copy():
     first_dissent = text.index("KING, Circuit Judge")
     assert db.opinion_kind(rec, first_dissent + 40) == "dissent"
     assert db.opinion_kind(rec, second_holding) == "majority"
+
+
+def test_dissent_heading_with_a_first_name():
+    """"Judge Elena Varga, dissenting." opens a dissent like "Judge Varga, dissenting."."""
+    from brief_auditor import config
+    assert config.DISSENT_RE.search("text.\nJudge Elena Varga, dissenting. The majority errs.")
+    assert config.DISSENT_RE.search("text.\nJudge Varga, dissenting. The majority errs.")

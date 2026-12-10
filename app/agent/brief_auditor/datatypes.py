@@ -74,6 +74,7 @@ class CitationUse:
     # The pin names a footnote ("142 n.3"). Footnote text is often printed apart from its
     # page (at the end of the opinion), so the quote's place says nothing about the pin.
     pin_note: bool = False
+    proposition: str | None = None  # explicit proposition linked to this use
 
 
 @dataclass
@@ -100,6 +101,8 @@ class Finding:
     span: tuple[int, int] | None = None   # offsets in the ruling text (original)
     score: float | None = None     # similarity 0..1 for fuzzy checks (name, quote)
     record_id: str | None = None   # ruling the span belongs to (default: the cited one)
+    use_index: int | None = None   # one-based citation use, when the finding applies to one use
+    omitted_spans: list[tuple[int, int]] = field(default_factory=list)
 
 
 @dataclass
@@ -114,3 +117,4 @@ class Judgement:
     support_quote: str | None      # short phrase the model copied from the ruling
     confidence: float              # 0..1; compared with VERIFY_MIN_CONF / FLAG_MIN_CONF
     reason: str                    # model's short explanation; never put in the output
+    overruling_candidate: int | None = None  # numbered later-ruling excerpt selected by the judge

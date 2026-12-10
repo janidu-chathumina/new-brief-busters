@@ -30,6 +30,8 @@ my-requests.jsonl
 .idea
 
 # Brief Auditor (team rule: never commit real data, answers or local scratch)
+real-tests/
+tests/golden/real/
 **/practice-brief-*
 answers.jsonl.real
 .bedrock_agentcore.yaml

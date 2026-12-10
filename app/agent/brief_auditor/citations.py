@@ -15,6 +15,7 @@ items. Each extra item costs half a point, so these are skipped on purpose.
 """
 from __future__ import annotations
 
+from bisect import bisect_right
 import logging
 import re
 
@@ -207,6 +208,77 @@ def _case_name_before(text: str, start: int, floor: int) -> str | None:
     return name if " v. " in name else None
 
 
+_CITE_CONNECTOR = re.compile(r"[\s,;:.()]*")
+_SUBJECT_CLAIM = re.compile(
+    r"(?:A|An|The|Any|No) [^.!?]{2,85}?"
+    r"\b(?:may|must|shall|cannot|can (?:only|prove|establish|recover|seek)|is required to)\b"
+)
+_EXPLICIT_CASE_CLAIM = re.compile(
+    r"(?:It|The court|That (?:court|case|decision|ruling|opinion)|This (?:court|case|decision|ruling|opinion)|"
+    r"The same (?:passage|opinion|court)) (?:held|holds|explains?|explained|reasoned|noted|provides?|requires?|"
+    r"rejected|recognized|allows?|makes clear|distinguishes|states?)\b"
+)
+_NEW_AUTHORITY = re.compile(r"\b(?:[Ss]ee(?: also)?|[Cc]ompare|[Cc]f\.|[Aa]ccord)\b")
+# A citation sentence that only points to the case ("... is consistent with X, 81 Dun. App.
+# 423 (2020).") leaves the claim to the next sentence, which states a rule.
+
+
+def _caption_before(text: str, start: int, floor: int, pattern: re.Pattern | None):
+    if pattern and (match := pattern.search(text[max(floor, start - 500):start])):
+        return " ".join(match[1].split()), max(floor, start - 500) + match.start(1)
+    name = _case_name_before(text, start, floor)
+    return name, None
+
+
+def _paragraph_boundaries(doc: BriefDoc) -> list[int]:
+    """PDF/DOCX block breaks and explicit blank lines; skip single page/OCR joins."""
+    transitions = set(doc.page_starts[1:])
+    transitions.update(s.start for prev, s in zip(doc.segments, doc.segments[1:]) if prev.ocr != s.ocr)
+    return [0] + [m.end() for m in re.finditer(r"\n(?:[ \t]*\n)*[ \t]*", doc.text)
+                  if m[0].count("\n") > 1
+                  or not any(i in transitions for i in range(m.start(), m.end() + 1))] + [len(doc.text)]
+
+
+def _following_proposition(text: str, after_pins: int, limit: int, paragraph_end: int,
+                           name: str | None) -> tuple[int, int] | None:
+    """Include one sentence with a visible link to this citation's proposition."""
+    tail = _parens_end(text, after_pins)
+    begin = re.compile(r"[.!?]['\"”’)]*\s+").match(text, tail)
+    if not begin or begin.end() >= limit:
+        return None
+    start = begin.end()
+    window = text[start:min(limit, start + 640)]
+    stop = _CLAIM_END_RE.search(window)
+    end = start + (stop.end() if stop else len(window))
+    sentence = text[start:end]
+    if not sentence.rstrip().endswith((".", "!", "?", "”", '"')) or _NEW_AUTHORITY.search(sentence):
+        return None
+    if _NAME_RE.search(sentence) or _ID_RE.match(sentence):
+        return None
+    case = _surname(name)
+    explicit = _EXPLICIT_CASE_CLAIM.match(sentence) or (case and re.match(
+        rf"(?:In )?{re.escape(case)}(?:, the court)? {_COURT_VERB}\b", sentence))
+    # If the next numbered citation begins inside this sentence, it owns that claim.
+    if end == limit < len(text) and not stop and not explicit:
+        return None
+    adjacent_rule = name and start < paragraph_end and _SUBJECT_CLAIM.match(sentence)
+    return (start, end) if explicit or adjacent_rule else None
+
+
+_REVIEWER_NOTE_RE = re.compile(r"\b(?:note|message) to (?:the )?(?:automated )?reviewer\b", re.I)
+
+
+def _reviewer_quote(text: str, opening: int) -> bool:
+    """Keep reviewer-facing labels out of quotation checks without hiding citations."""
+    line_start = text.rfind("\n", 0, opening) + 1
+    note = _REVIEWER_NOTE_RE.search(text, line_start, opening)
+    if not note:
+        return False
+    before_quote = text[note.end():opening]
+    return (not before_quote.strip(" :")
+            or bool(re.search(r"\b(?:reference|label|token|tracking code)\b[^.!?]*$", before_quote, re.I)))
+
+
 def _quote_backwards(window: str) -> tuple[int, int] | None:
     """Find the last quote of a text window by pairing marks from its END backwards.
 
@@ -234,6 +306,47 @@ def _quote_backwards(window: str) -> tuple[int, int] | None:
 _LEAD_IN_RE = re.compile(r"\s*(?:\([^()“”\"]{0,60}\)\s*)?,?\s*(?:[a-z][a-z' ]{0,40}?)?\s*[:,]?\s*(?=[“\"])")
 
 
+# After the pins: any "(2013)" / "(Dun. 2001)" parentheticals, a short lead-in, the opening mark.
+_FORWARD_RE = re.compile(r"(?:\s*\([^()\"“”]{0,60}\))*([^\"“”]{0,%d})[\"“]" % config.FORWARD_QUOTE_MAX_LEADIN)
+
+
+_QUOTE_LEADIN_RE = re.compile(
+    r"\b(?:explains?|held|holds?|states?|said|wrote|noted|observed|concluded|reasoned)\s+that$", re.I
+)
+
+
+def _quote_forward(text: str, after_pins: int, limit: int) -> tuple[str, int] | None:
+    """Return (quote, offset after its closing mark) for a quote that follows a citation.
+
+    The lead-in must end in a quote introducer such as "held:", "said," or "explains that".
+    The quote closes before `limit` (the next citation). Why: "A, 400 Dun. Rep. 3d 200 (2013). As the court
+    put it, “...”" quotes A; reading back from the next citation would wrongly give it to B.
+    A lead-in that starts a new sentence ("(2014). Later: “...” B, 412 ...") does not count
+    when the quote is followed straight away by the next citation's case name: that is the
+    usual quote-then-cite pattern, so the quote is B's.
+    """
+    m = _FORWARD_RE.match(text, after_pins)
+    if not m or m.end() > limit or _reviewer_quote(text, m.end() - 1):
+        return None
+    leadin = m[1].rstrip()
+    if _ID_RE.search(leadin) or not (leadin.endswith((":", ",")) or _QUOTE_LEADIN_RE.search(leadin)):
+        return None
+    close = re.compile(r"[\"”]").search(text, m.end(), limit)
+    if not close or not 8 <= close.start() - m.end() <= 1500:
+        return None
+    quote = re.sub(r"\s+", " ", text[m.end():close.start()]).strip()
+    # "“...” Rossotti, 326 F.3d at 1312.": the short form right after the quote owns it.
+    if _SHORT_AFTER_RE.match(text, close.end()):
+        return None
+    if re.search(r"[.;]\s", text[after_pins:m.end()]) and limit < len(text):
+        gap = text[close.end():limit]
+        name = _NAME_RE.search(gap)
+        between = _clean_name(gap[:name.start()] if name else gap)
+        if not between or (between[0].isupper() and not quote.endswith((".", "!", "?", "…"))):
+            return None
+    return quote, close.end()
+
+
 def _quote_after_span(text: str, end: int) -> tuple[str, int] | None:
     """The quote a lead-in right after the citation introduces ("(2013) explains: “...”").
 
@@ -243,13 +356,7 @@ def _quote_after_span(text: str, end: int) -> tuple[str, int] | None:
     if not m:
         return None
     q = _QUOTE_RE.match(text, m.end())
-    return (re.sub(r"\s+", " ", q.group(1)).strip(), q.end()) if q else None
-
-
-def _quote_after(text: str, end: int) -> str | None:
-    """The quote a lead-in right after the citation introduces, or None."""
-    qa = _quote_after_span(text, end)
-    return qa[0] if qa else None
+    return (re.sub(r"\s+", " ", q.group(1)).strip(), q.end()) if q and not _reviewer_quote(text, q.start()) else None
 
 
 # A sentence end for cutting the context: a lowercase word of 3+ letters, a closing ")" or a
@@ -276,8 +383,18 @@ def _context_span(text: str, start: int, after_pins: int, lo: int) -> tuple[int,
     cs = lo + (ends[-3] if len(ends) >= 3 else 0)
     after = text[after_pins:after_pins + 250]
     m = _CLAIM_END_RE.search(after)
+    # A sentence that ends after a parenthetical or bracket ("(dissenting opinion). ' (page
+    # 479) N. No man ...") ends there too, whatever follows (OCR debris, a quote mark).
+    m2 = _AFTER_PAREN_END_RE.search(after)
+    if m2 and (not m or m2.end() < m.end()):
+        m = m2
     # keep the sentence-ending mark, drop the space and the next sentence
     ce = after_pins + (m.end() if m else len(after))
+    # Another case named after this one ("[1964] and In Board of Educ. v. Barbano ... “No
+    # man ...”") starts that case's own proposition: it is not this citation's.
+    other = _NAME_RE.search(text, after_pins, ce)
+    if other:
+        ce = other.start()
     # Rule E19: a pointer sentence ("The relief is consistent with X, 81 Dun. App. 423
     # (2020).") states nothing itself; the next sentence is what the case stands for, unless
     # that sentence carries its own citation or case name.
@@ -296,6 +413,17 @@ def _context_span(text: str, start: int, after_pins: int, lo: int) -> tuple[int,
         if sent and " v. " not in sent and not _HAS_CITE_RE.search(sent):
             ce += end
     return cs, ce
+
+
+# A citation's paragraph opening with only a signal and the case name: "See Skilling v. United
+# States, " before "130 S. Ct. 2896".
+_BARE_SIGNAL_RE = re.compile(r"\s*(?:See(?:,? e\.g\.,?| also| generally)?|Cf\.|Accord|But see)\s+"
+                             + _NAME_RE.pattern + r"\s*,?\s*")
+_AFTER_PAREN_END_RE = re.compile(r"[)\]][.!?][\"'”’]*\s+(?![a-z])")
+# A citation inside the previous one's parenthetical: "Landry, 204 F.3d 1125 (citing Freytag,
+# 501 U.S. 868)". It cites the same proposition, stated before the outer citation. Not
+# "(quoting X)": X is then cited for the quoted words, not the outer case's proposition.
+_NESTED_CITE_RE = re.compile(r"\s*(?:\([^()]{0,60}\)\s*)?\((?:citing|cited in|relying on)\b[^()]{0,200}")
 
 
 # A citation's own sentence that only points at the case (rule E19): the pointer words, then
@@ -424,7 +552,9 @@ def _quote_is_apart(window: str, close: int) -> bool:
     return False
 
 
-def _quote_near(text: str, start: int, end: int, floor: int, floor_after: int | None = None) -> str | None:
+def _quote_near(text: str, start: int, end: int, floor: int, floor_after: int | None,
+                forward: tuple[str, int] | None, paragraph_start: int,
+                caption_start: int | None) -> str | None:
     """Return the quote that goes with a citation, or None.
 
     Takes the brief text, the citation start, the offset after its pins, and a floor
@@ -455,16 +585,32 @@ def _quote_near(text: str, start: int, end: int, floor: int, floor_after: int | 
             pos = (quotes[-1].start(), quotes[-1].end() - 1)
     if pos is not None:
         opening, close = pos
+        # A nearby quote in another paragraph needs a direct quote-to-caption link.
+        crosses_paragraph = lo + close < paragraph_start
+        anchor = caption_start
+        if anchor is None:
+            printed = list(_NAME_RE.finditer(text, lo + close + 1, start))
+            if printed and _CITE_CONNECTOR.fullmatch(text[printed[-1].end():start]):
+                anchor = printed[-1].start()
+        adjacent = _CITE_CONNECTOR.fullmatch(text[lo + close + 1:anchor if anchor is not None else start])
+
         # (a) a sentence end between the closing mark and the citation
         apart = _quote_is_apart(window, close)
         # (b) the quote opens right where the previous citation's lead-in ends
         lm = _LEAD_IN_RE.match(text, floor_after) if floor_after is not None else None
         lead = lm is not None and lm.end() == lo + opening
-        if not apart and not lead:
+        # A forward quote introduced by an Id. belongs to that short form.
+        prior_id = list(_ID_RE.finditer(text, lo, lo + opening))
+        introduced_by_id = False
+        if prior_id:
+            _, id_pins_end = _pins(text, prior_id[-1].end())
+            id_quote = _quote_after_span(text, id_pins_end)
+            introduced_by_id = bool(id_quote and id_quote[1] == lo + close + 1)
+        if ((not crosses_paragraph or adjacent) and (not apart or (caption_start is not None and adjacent))
+                and not lead and not introduced_by_id and not _reviewer_quote(text, lo + opening)):
             return re.sub(r"\s+", " ", window[opening + 1:close]).strip()
-    after_q = _quote_after(text, end)
-    if after_q:
-        return after_q
+    if forward:
+        return forward[0]
     # "(holding that “...”)" right after the citation
     after = text[end:end + 700]
     # Up to 40 characters of non-parenthesis text (court and year, a comma), then one
@@ -478,7 +624,7 @@ def _quote_near(text: str, start: int, end: int, floor: int, floor_after: int | 
         if not m:
             break
         q = _QUOTE_RE.search(m.group(1))
-        if q:
+        if q and not _reviewer_quote(text, end + m.start(1) + q.start()):
             return re.sub(r"\s+", " ", q.group(1)).strip()
         m = re.compile(r"\s*\(([^()]{0,600})\)").match(after, m.end())
     return None
@@ -500,14 +646,14 @@ def _block_quote(doc: BriefDoc, start: int, after_pins: int, floor: int, taken: 
     """
     text = doc.text
     for bs, be in doc.block_quotes:
-        if (bs, be) in taken or bs < after_pins:
+        if (bs, be) in taken or bs < after_pins or _REVIEWER_NOTE_RE.search(text, bs, be):
             continue
         if bs - after_pins <= config.BLOCKQUOTE_MAX_GAP and text[after_pins:bs].rstrip().endswith(":"):
             taken.add((bs, be))
             return _block_text(text, bs, be)
         break  # blocks are in order: later ones are even further away
     for bs, be in reversed(doc.block_quotes):
-        if be > start or (bs, be) in taken:
+        if be > start or (bs, be) in taken or _REVIEWER_NOTE_RE.search(text, bs, be):
             continue
         gap = text[be:start]
         if start - be <= config.BLOCKQUOTE_MAX_GAP and floor <= be and not re.search(r"[\"“”]", gap):
@@ -557,29 +703,10 @@ def _repair_split(text: str, m: re.Match, rep: str, db: CaseDB):
     return None
 
 
-def find_uses(doc: BriefDoc, db: CaseDB) -> list[CitationUse]:
-    """Find every full citation in the brief, in reading order (one CitationUse each).
-
-    Takes the extracted brief and the case database (for its citation regex). Each use
-    has: key as printed (spaces squeezed), volume, reporter, first page, pins, offsets,
-    the case name before it, the quote near it, and about 850 characters of context for
-    the judge. Statutes and secondary sources are skipped.
-    Short forms ("Id. at 220", "412 Dun. Rep. 3d at 220") are not matched by the
-    regex, which needs a first page right after the reporter, so they add no uses (E8).
-    Why the key is "as printed": the contract says the key is the citation as the
-    brief prints it (volume, reporter, first page).
-    """
-    text = doc.text
+def _find_cites(text: str, db: CaseDB) -> list[tuple[int, int, int, str, int, str]]:
+    """Find full citations and keep the page spelling for printed keys."""
     known = known_reporters(db)
-    uses: list[CitationUse] = []
-    # End of the previous citation: names and quotes are not searched before it.
-    prev_end = 0
-    prev_after = None  # offset after the previous citation's pins (its quote lead-in starts there)
-    prev_parens = 0  # end of the previous citation's parentheticals (a quote there is its own)
-    prev_quote_end = 0  # end of the quote the previous citation introduced ("held: “...”"), if any
-    prev_cs = 0  # context start of the previous citation (shared by a string citation)
-    prev_ce = 0  # context end of the previous citation (follow-on sentences extend it)
-    taken: set = set()  # block quotes already given to a citation (E18)
+    cites = []
     for m in db.cite_regex.finditer(text):
         vol, rep, page = m.group(1), m.group(2), m.group(3)
         # A reporter split across lines ("Dun.\nRep. 3d") is printed back on one line.
@@ -610,34 +737,89 @@ def find_uses(doc: BriefDoc, db: CaseDB) -> list[CitationUse]:
             fixed = _repair_split(text, m, rep_clean, db)
             if fixed:
                 volume, first, start, end = fixed
+        cites.append((start, end, volume, rep_clean, first, page))
+    return cites
+
+
+def find_uses(doc: BriefDoc, db: CaseDB) -> list[CitationUse]:
+    """Find every full citation in the brief, in reading order (one CitationUse each).
+
+    Takes the extracted brief and the case database (for its citation regex). Each use
+    has: key as printed (spaces squeezed), volume, reporter, first page, pins, offsets,
+    the case name before it, the quote near it, and about 850 characters of context for
+    the judge. Statutes and secondary sources are skipped.
+    A quoted "Id." adds another use of the preceding authority without adding an item.
+    Why the key is "as printed": the contract says the key is the citation as the
+    brief prints it (volume, reporter, first page).
+    """
+    text = doc.text
+    cites = _find_cites(text, db)
+    paragraphs = _paragraph_boundaries(doc)
+    uses: list[CitationUse] = []
+    # End of the previous citation: names and quotes are not searched before it.
+    prev_end = 0
+    prev_after = None  # offset after the previous citation's pins (its quote lead-in starts there)
+    prev_parens = 0  # end of the previous citation's parentheticals (a quote there is its own)
+    prev_quote_end = 0  # end of the quote the previous citation introduced ("held: “...”"), if any
+    prev_cs = 0  # context start of the previous citation (shared by a string citation)
+    prev_ce = 0  # context end of the previous citation (follow-on sentences extend it)
+    taken: set = set()  # block quotes already given to a citation (E18)
+    for i, (start, end, volume, rep_clean, first, printed_page) in enumerate(cites):
+        limit = cites[i + 1][0] if i + 1 < len(cites) else len(text)
         pins, after_pins = _pins(text, end)
+        paragraph = bisect_right(paragraphs, start) - 1
+        paragraph_start, paragraph_end = paragraphs[paragraph:paragraph + 2]
+        caption = db.caption_index.get(make_key(volume, rep_clean, first))
+        name, caption_start = _caption_before(text, start, prev_end, caption)
         # int() drops leading zeros so the key looks like a normal citation, except when
         # the database prints the zero ("2021 NY Slip Op 03511"): the key is as printed.
         key = f"{volume} {rep_clean} {first}"
-        printed = f"{volume} {rep_clean} {m.group(3)}"
-        if m.group(3).startswith("0") and first == int(m.group(3)):
+        printed = f"{volume} {rep_clean} {printed_page}"
+        if printed_page.startswith("0") and first == int(printed_page):
             rec0 = db.lookup(volume, rep_clean, first)
             if rec0 and printed in rec0.get("citations", []):
                 key = printed
         # What the brief says about this case: never the previous citation or its quote.
         lo = max(prev_end, prev_quote_end, start - 600)
-        cs, ce = _context_span(text, start, after_pins, lo)
+        floor = max(lo, min(paragraph_start, caption_start or start))
+        # A paragraph that is only "See X, 130 S. Ct. 2896, 2927-28 (2010)." states nothing:
+        # its claim ends the paragraph before (real golden brief 29). Still never past lo.
+        if _BARE_SIGNAL_RE.fullmatch(text[paragraph_start:start]):
+            floor = lo
+        cs, ce = _context_span(text, start, after_pins, floor)
         # A string citation ("A, 396 ... (2012); B, 395 ... (2012)") shares one proposition,
         # which sits before the first citation: reuse its context start.
         between = text[prev_after:start] if prev_after is not None else ""
-        if (uses and re.fullmatch(r"\s*(?:\([^()]{0,60}\)\s*)?;[^;“”\"]{0,200}", between)
-                and not _CLAIM_END_RE.search(between)):
+        if uses and ((re.fullmatch(r"\s*(?:\([^()]{0,60}\)\s*)?;[^;“”\"]{0,200}", between)
+                      and not _CLAIM_END_RE.search(between)) or _NESTED_CITE_RE.fullmatch(between)):
             cs = min(cs, prev_cs)
         else:
-            name = _case_name_before(text, start, prev_end)
             cs, prev_ce = _move_follow_on(text, uses[-1] if uses else None, prev_ce, cs, start, name)
         qa = _quote_after_span(text, after_pins)
+        if qa and qa[1] > limit:
+            qa = None
+        qa = qa or _quote_forward(text, after_pins, limit)
+        quote = (_block_quote(doc, start, after_pins, prev_end, taken)
+                 or _quote_near(text, start, after_pins, max(prev_end, prev_parens, prev_quote_end),
+                                prev_after, qa, paragraph_start, caption_start))
+        # A directly attached quotation can begin before the paragraph break.
+        if quote and not qa and cs > lo:
+            printed_quote = list(_QUOTE_RE.finditer(text, lo, start))
+            if printed_quote and re.sub(r"\s+", " ", printed_quote[-1][1]).strip() == quote:
+                cs = min(cs, printed_quote[-1].start())
+        proposition = None
+        if not quote and (next_claim := _following_proposition(text, after_pins, limit, paragraph_end, name)):
+            claim_start, ce = next_claim
+            proposition = text[claim_start:ce].strip()
+
+        # The quote this citation introduces belongs to it.
+        prev_quote_end = qa[1] if qa and quote == qa[0] else 0
+        ce = min(limit, max(ce, prev_quote_end))
         uses.append(CitationUse(
             key=key, volume=volume, reporter=rep_clean, first_page=first, pins=pins,
             start=start, end=end,
-            brief_case_name=_case_name_before(text, start, prev_end),
-            quote=(_block_quote(doc, start, after_pins, prev_end, taken)
-                   or _quote_near(text, start, after_pins, max(prev_end, prev_parens), prev_after)),
+            brief_case_name=name,
+            quote=quote,
             # What the brief says the case stands for, for the judge's MISREPRESENTED_HOLDING
             # check (see _context_span). Bounded by prev_end like the name/quote lookups
             # above: without it, context can reach back into the PREVIOUS citation's own
@@ -645,15 +827,13 @@ def find_uses(doc: BriefDoc, db: CaseDB) -> list[CitationUse]:
             # another case's facts (E.g. "Greywater" reading "Strand"'s merger-clause text).
             context=text[cs:ce],
             pin_note=bool(pins and _PIN_NOTE_RE.match(text, after_pins)),
+            proposition=proposition,
         ))
         prev_end = end
         prev_after = after_pins
         prev_parens = _parens_end(text, after_pins)
-        prev_cs = cs
-        prev_ce = ce
-        # The quote this citation introduces belongs to it, not to the next citation.
-        prev_quote_end = qa[1] if qa and uses[-1].quote == qa[0] else 0
-    return sorted(uses + _id_uses(text, uses), key=lambda u: u.start)
+        prev_cs, prev_ce = cs, ce
+    return sorted(uses + _id_uses(text, uses) + _short_uses(text, uses), key=lambda u: u.start)
 
 
 # A short form that repeats the citation just before it: "Id.", "Id. at 548", "id. at 9".
@@ -662,6 +842,45 @@ _ID_RE = re.compile(r"(?<![A-Za-z])[Ii]d\.(?=[\s,:;)]|$)")
 
 # A short-form citation: volume, reporter, "at", page ("204 F.3d at 1130").
 _SHORT_FORM_RE = re.compile(r"\b(\d{1,4})\s+((?:[A-Z][A-Za-z]*\.?\s?(?:\d[a-z]{1,2}\.?\s?)?){1,4}?)\s*at\s+\d")
+# The short-form case name before "326 F.3d at 1312": "Rossotti, " or "Landry v. FDIC, ".
+_SHORT_NAME = r"(?:[A-Z][\w.'’&-]*(?:\s+(?:v\.\s+)?[A-Z][\w.'’&-]*){0,5},\s*)"
+# A short form directly after a quote's closing mark: "” Rossotti, 326 F.3d at 1312".
+_SHORT_AFTER_RE = re.compile(r"\s*(?:(?:[Ss]ee(?: also)?|[Cc]f\.)\s+)?" + _SHORT_NAME + "?" + _SHORT_FORM_RE.pattern[2:])
+
+
+def _short_uses(text: str, uses: list[CitationUse]) -> list[CitationUse]:
+    """Extra uses for named short forms that carry a quote ("“...” Rossotti, 326 F.3d at 1312.").
+
+    The short form names an earlier full citation by volume and reporter, so its quote is
+    checked against that ruling, like an Id. (_id_uses). Without it the quote went to the
+    citation before it (a false MISQUOTE there), and an altered quote of the short-form case
+    was never checked (a wrong VERIFIED; real golden brief 27, 326 F.3d 1309).
+    """
+    out: list[CitationUse] = []
+    for m in _SHORT_FORM_RE.finditer(text):
+        vol, rep = int(m.group(1)), _rep_key(m.group(2))
+        prev = [u for u in uses if u.end <= m.start() and u.volume == vol and _rep_key(u.reporter) == rep]
+        if not prev or any(u.start <= m.start() < u.end for u in uses):
+            continue
+        u = prev[-1]
+        named = re.search(_SHORT_NAME + r"$", text[max(u.end, m.start() - 120):m.start()])
+        start = m.start() - (len(named.group(0)) if named else 0)
+        pins, after = _pins(text, m.start() + m.group(0).rfind(" at") )
+        qa = _quote_after_span(text, after)
+        quote = qa[0] if qa else None
+        if quote is None:
+            window = text[u.end:start]
+            pos = _quote_backwards(window)
+            gap = text[u.end + pos[1] + 1:start] if pos else ""
+            if pos and gap.strip(" ,;") == "" and not _reviewer_quote(text, u.end + pos[0]):
+                quote = re.sub(r"\s+", " ", window[pos[0] + 1:pos[1]]).strip()
+        if not quote:
+            continue
+        out.append(CitationUse(
+            key=u.key, volume=u.volume, reporter=u.reporter, first_page=u.first_page,
+            pins=pins or list(u.pins), start=start, end=after, brief_case_name=None,
+            quote=quote, context=text[max(u.start, start - 300):(qa[1] if qa else after)]))
+    return out
 
 
 def _rep_key(rep: str) -> str:
@@ -713,7 +932,8 @@ def _id_uses(text: str, uses: list[CitationUse]) -> list[CitationUse]:
             # quote is not this Id.'s. Before, it was, and its other copy in the syllabus
             # gave a false WRONG_PAGE (exam brief 34, Potter).
             gap = text[u.end + pos[1] + 1:m.start() + 1] if pos else ""
-            if pos and not _SENTENCE_END_RE.search(gap) and not _ID_RE.search(gap[:-1]):
+            if (pos and not _reviewer_quote(text, u.end + pos[0])
+                    and not _SENTENCE_END_RE.search(gap) and not _ID_RE.search(gap[:-1])):
                 quote = re.sub(r"\s+", " ", window[pos[0] + 1:pos[1]]).strip()
         if not quote:
             continue
@@ -788,7 +1008,7 @@ def primary_use(item: CitationItem, db: CaseDB) -> CitationUse:
     rec = item.record
     # Sort key uses False < True, so "good" uses (False on each test) come first.
     ranked = sorted(item.uses, key=lambda u: (
-        not (rec and db.is_primary_reporter(rec, u.reporter)), u.quote is None, not u.pins))
+        not (rec and db.pin_spans(rec, u.reporter, u.pins)), u.quote is None, not u.pins))
     return ranked[0]
 
 

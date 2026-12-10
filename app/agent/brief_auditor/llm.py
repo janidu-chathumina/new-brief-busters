@@ -71,10 +71,11 @@ def _tr(model_id: str, max_tokens: int, temperature: float):
 STRATEGIES = {"bedrock": _bedrock, "tr": _tr}
 
 
-def build_model(model_id: str | None = None, max_tokens: int = 400, temperature: float = 0):
+def build_model(model_id: str | None = None, max_tokens: int = 400, temperature: float = 0,
+                *, provider: str | None = None):
     """Build the Strands model for the provider in config.LLM_PROVIDER.
 
     Takes an optional model ID (default config.MODEL_ID), max output tokens and temperature.
     Why: a new model object per call picks up a renewed TR key and keeps calls independent.
     """
-    return STRATEGIES[config.LLM_PROVIDER](model_id or config.MODEL_ID, max_tokens, temperature)
+    return STRATEGIES[provider or config.LLM_PROVIDER](model_id or config.MODEL_ID, max_tokens, temperature)

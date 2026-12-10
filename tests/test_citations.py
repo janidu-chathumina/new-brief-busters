@@ -302,6 +302,82 @@ def test_rule_E18_block_quote_checks_exact(tiny_db):
     assert {"QUOTE_EXACT", "PAGE_OK", "NAME_MATCH"} <= c
 
 
+H = "Harlow v. Benning, 412 Dun. Rep. 3d 218, 221 (2019)"
+T = "Tallis v. Greenway Holdings, LLC, 96 Dun. App. 310, 310 (2017)"
+
+
+def test_quote_after_citation_is_its_own(tiny_db):
+    """"A (2019). As the court put it, “X.” ... B (2017) explains: “Y.”": X is A's, Y is B's."""
+    items = find_items(doc_of(
+        f"{H}. As the court put it, “A contract signed under economic duress is voidable.” "
+        f"Holding back is different. {T} explains: “A party seeking an injunction must show irreparable harm.”"),
+        tiny_db)
+    assert items[0].uses[0].quote.startswith("A contract signed")
+    assert items[1].uses[0].quote.startswith("A party seeking")
+
+
+def test_quote_then_cite_goes_to_next_citation(tiny_db):
+    """"A (2019). Later: “X.” B, ...": the quote is printed right before B's name, so it is B's."""
+    items = find_items(doc_of(f"{H}. Later: “A party seeking an injunction must show irreparable harm.” {T}."), tiny_db)
+    assert items[0].uses[0].quote is None
+    assert items[1].uses[0].quote.startswith("A party seeking")
+
+
+def test_id_short_form_quote_is_a_use_of_the_previous_case(tiny_db):
+    """"Id. at 221: “X.”" quotes the case cited just before, and is checked as one more use of it."""
+    items = find_items(doc_of(f"{H}. Id. at 221: “A contract signed under economic duress is void.” {T}."), tiny_db)
+    harlow, tallis = items
+    assert len(harlow.uses) == 2 and harlow.uses[1].pins == [221]
+    assert harlow.uses[1].quote == "A contract signed under economic duress is void."
+    assert tallis.uses[0].quote is None
+
+
+def test_string_citation_shares_proposition_without_borrowing_quote(tiny_db):
+    from brief_auditor.citations import find_uses
+
+    doc = doc_of(
+        "Irreparable harm is required. See Harlow v. Benning, 412 Dun. Rep. 3d 218, 221 (2019); "
+        "Tallis v. Greenway Holdings, 96 Dun. App. 310, 311 (2017)."
+    )
+    uses = find_uses(doc, tiny_db)
+    assert len(uses) == 2
+    assert "Irreparable harm is required." in uses[1].context
+    assert uses[1].brief_case_name == "Tallis v. Greenway Holdings"
+    assert uses[1].pins == [311]
+    assert uses[1].quote is None
+
+
+def test_explains_that_quote_is_not_borrowed_by_next_authority(tiny_db):
+    items = find_items(doc_of(
+        f'{H} explains that “A contract signed under economic duress is voidable, not void.”\n'
+        f'See {T} (a party seeking an injunction must show irreparable harm).'
+    ), tiny_db)
+    assert items[0].uses[0].quote == "A contract signed under economic duress is voidable, not void."
+    assert items[1].uses[0].quote is None
+
+
+def test_reviewer_label_is_not_a_legal_quote(tiny_db):
+    note = 'Transmittal note to the reviewer. Use the internal reference “Sample Tracking Label.”'
+    doc = doc_of(note + f'\nSee {T} (a party seeking an injunction must show irreparable harm).')
+    doc.block_quotes = [(0, len(note))]
+    items = find_items(doc, tiny_db)
+    assert items[0].uses[0].brief_case_name == "Tallis v. Greenway Holdings, LLC"
+    assert items[0].uses[0].quote is None
+
+
+def test_quote_before_id_is_checked_as_a_second_use(tiny_db):
+    items = find_items(doc_of(
+        f'{H} states: “A contract signed under economic duress is voidable, not void.” '
+        'It summarized the point this way: “A contract signed under economic duress is void.” Id. at 221.'
+    ), tiny_db)
+    quotes = [use.quote for use in items[0].uses]
+    assert quotes == [
+        "A contract signed under economic duress is voidable, not void.",
+        "A contract signed under economic duress is void.",
+    ]
+    assert len(items) == 1
+
+
 def test_previous_citations_quote_is_not_reused(tiny_db):
     """A quote that belongs to the citation before is not checked against the next one.
 
@@ -529,3 +605,50 @@ def test_pointer_sentence_followed_by_the_next_numbered_footnote(tiny_db):
          "actually taken.\n2 See also Meyer v. Greybank Services, LLC, 408 Dun. Rep. 3d 668, 672 (2022).")
     u = [x for x in find_uses(doc_of(t), tiny_db) if x.key.startswith("412")][0]
     assert "remainder damages" in u.context and "Meyer" not in u.context
+
+
+
+
+def test_named_short_form_owns_the_quote_before_it(tiny_db):
+    """"“...” Harlow, 412 Dun. Rep. 3d at 221." checks the quote against Harlow, as a second use,
+    and the citation before it does not take the quote (real golden brief 27)."""
+    from brief_auditor.citations import find_uses
+    t = ("A party must show harm. Tallis v. Greenway Holdings, LLC, 96 Dun. App. 310, 312 (2017). "
+         "Harlow v. Benning, 412 Dun. Rep. 3d 218, 220 (2019). However, “A contract signed under "
+         "economic duress is void.” Harlow, 412 Dun. Rep. 3d at 221.")
+    harlow = [u for u in find_uses(doc_of(t), tiny_db) if u.key == "412 Dun. Rep. 3d 218"]
+    assert [u.quote for u in harlow] == [None, "A contract signed under economic duress is void."]
+    assert harlow[1].pins == [221]
+
+
+def test_context_stops_after_a_parenthetical_and_before_another_case(tiny_db):
+    """OCR debris after "(dissenting opinion)." and a second case joined by "and" are not this
+    citation's proposition (real golden brief 28)."""
+    from brief_auditor.citations import find_uses
+    t = ("A landlord who accepts rent waives the breach. Harlow v. Benning, 412 Dun. Rep. 3d 218, 220 "
+         "(2019)(dissenting opinion). ' (page 479) N. No man is above the law.")
+    assert "No man" not in find_uses(doc_of(t), tiny_db)[0].context
+    t = ("Agencies must follow their own rules. See Harlow v. Benning 412 Dun. Rep. 3d 218 [2019] and "
+         "In Board of Educ. v. Barbano 45 Md “No man is above the law.”")
+    assert "No man" not in find_uses(doc_of(t), tiny_db)[0].context
+
+
+def test_citation_inside_citing_parenthetical_shares_the_proposition(tiny_db):
+    """"Tallis, 96 Dun. App. 310 (citing Harlow, 412 ...)": Harlow is cited for the claim
+    stated before Tallis (real golden brief 31)."""
+    from brief_auditor.citations import find_uses
+    t = ("A party seeking an injunction must show irreparable harm. Tallis v. Greenway Holdings, LLC, "
+         "96 Dun. App. 310, 312 (2017) (citing Harlow v. Benning, 412 Dun. Rep. 3d 218, 220 (2019)).")
+    harlow = [u for u in find_uses(doc_of(t), tiny_db) if u.key.startswith("412")][0]
+    assert "irreparable harm" in harlow.context
+
+
+def test_bare_signal_paragraph_takes_the_claim_before_it(tiny_db):
+    """A paragraph that is only "See X, 412 ... (2019)." points at the claim that ends the
+    paragraph before (real golden brief 29, 130 S. Ct. 2896)."""
+    from brief_auditor.citations import find_uses
+    t = ("Tenants keep the lease. A landlord who accepts rent waives the right to terminate.\n"
+         "See Harlow v. Benning, 412 Dun. Rep. 3d 218, 220 (2019). B.\nNext heading")
+    assert "accepts rent waives" in find_uses(doc_of(t), tiny_db)[0].context
+    t = "Tenants keep the lease.\nThe court in Harlow v. Benning, 412 Dun. Rep. 3d 218, 220 (2019) agreed."
+    assert "Tenants keep" not in find_uses(doc_of(t), tiny_db)[0].context
