@@ -469,3 +469,17 @@ def test_a_short_real_page_is_not_doubled_by_ocr(monkeypatch):
     monkeypatch.setattr(config, "OCR_MODE", "textract")
     out = extract_brief(data, "pdf")
     assert out.ocr_pages == [] and out.text.count("Respectfully") == 1
+
+
+def test_a_big_page_image_is_sent_as_jpeg_under_the_size_limit(monkeypatch):
+    """The vision model refuses images over 3.75 MB (exam briefs 14 and 22 failed so): a
+    page image over OCR_MAX_IMAGE_BYTES is sent as JPEG, and image_format names it."""
+    from brief_auditor import extract
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_textbox(pymupdf.Rect(72, 72, 540, 700), "Scanned brief text. " * 200, fontsize=9)
+    png = extract._render(page, None)
+    assert extract.image_format(png) == "png"            # small: stays PNG
+    monkeypatch.setattr(config, "OCR_MAX_IMAGE_BYTES", len(png) - 1)
+    out = extract._render(page, None)
+    assert extract.image_format(out) == "jpeg" and len(out) < len(png)

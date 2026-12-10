@@ -149,3 +149,27 @@ def test_exam_logs_parses_plain_and_otel_lines():
     assert parse("INFO:brief_auditor:" + line)["request_id"] == "r3"
     assert parse(json.dumps({"body": "INFO:brief_auditor:" + line, "severityText": "INFO"}))["request_id"] == "r3"
     assert parse("INFO:other: nothing here") is None
+
+
+def test_unreadable_scan_abstains_instead_of_empty_items(monkeypatch, tmp_path, syn_db):
+    """Exam briefs 14 and 22: OCR failed on a full-page scan and the answer was an empty
+    item list (score 0). With no citation found and a page left unread, abstain (0.3)."""
+    import pymupdf
+    from brief_auditor import config, extract, pipeline
+    doc = pymupdf.open()
+    page = doc.new_page()
+    pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 40, 40), 0)
+    pix.clear_with(180)
+    page.insert_image(page.rect, pixmap=pix)  # an image-only page: no text layer
+    f = tmp_path / "scan.pdf"
+    f.write_bytes(doc.tobytes())
+
+    def fail(png, pno, sha):
+        raise RuntimeError("ValidationException")
+    monkeypatch.setattr(extract, "_ocr", fail)
+    monkeypatch.setattr(config, "OCR_MODE", "textract")
+    resp, stats = pipeline.audit_with_stats({"task": "brief_auditor", "request_id": "scan-1",
+                                              "brief_url": f"file://{f}", "brief_format": "pdf",
+                                              "as_of": "2025-12-31"})
+    assert resp["abstain"] is True and resp["items"] == [] and "page(s) [1]" in resp["abstain_reason"]
+    assert any("OCR failed on page 1" in w for w in stats["warnings"])

@@ -113,11 +113,12 @@ def build_cite_regex(reporters) -> re.Pattern:
     # needs capital letters, so normal words are not taken for reporters.
     rep = f"(?i:{alt})|{config.GENERIC_REPORTER}" if alt else config.GENERIC_REPORTER
     # Matches "412 Dun. Rep. 3d 218": volume (1-4 digits), spaces/newlines, reporter,
-    # spaces/newlines, first page (1-5 digits).
+    # spaces/newlines, first page (1-7 digits: public-domain citations such as
+    # "2014 IL App (1st) 110585" have 6).
     # (?<![\w.§]) : the volume must not follow a letter, digit, dot or "§". This skips
     #               "1.5", "A12" and statute sections like "§12".
     # (?![\d\w])  : the page must not run on into more digits or letters.
-    return re.compile(rf"(?<![\w.§])(\d{{1,4}})\s+({rep})\s+(\d{{1,5}})(?![\d\w])")
+    return re.compile(rf"(?<![\w.§])(\d{{1,4}})\s+({rep})\s+(\d{{1,7}})(?![\d\w])")
 
 
 # ------------------------------------------------------------------ the database

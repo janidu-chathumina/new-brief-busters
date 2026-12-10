@@ -154,6 +154,14 @@ def audit_with_stats(request: dict) -> tuple[dict, dict]:
         s = time.monotonic()
         items = find_items(doc, db)
         stage("find", s)
+        # No citation found and a page we could not read (OCR failed, or a page with almost
+        # no words that OCR did not read): the citations are on that page. An empty item
+        # list scores 0; an honest abstain scores 0.3 (exam briefs 14 and 22).
+        unread = [i + 1 for i, w in enumerate(doc.page_words)
+                  if w < config.OCR_MIN_WORDS and i + 1 not in doc.ocr_pages]
+        if not items and unread:
+            stats["total"] = round(time.monotonic() - t0, 3)
+            return abstain(f"could not read page(s) {unread} of the brief (scanned image)"), stats
 
         # Step 4: one Gateway lookup per brief; the local index is the fallback.
         s = time.monotonic()

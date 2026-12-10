@@ -6,7 +6,7 @@ answers with a verdict, an error type, a support phrase and a confidence. Calls 
 parallel, with a retry and a timeout.
 
 Why these tests matter:
-- Each prompt must stay under 12 KB (config.PROMPT_MAX_BYTES). Bigger turns can break the
+- Each prompt must stay under 16 KB (config.PROMPT_MAX_BYTES). Bigger turns can break the
   evaluator's traces (hidden trap 3), and short prompts keep Cost low.
 - Brief text goes inside <brief_excerpt> tags, so the model treats it as data. An
   instruction planted in the brief must not steer the model (golden rule 9).
@@ -59,7 +59,7 @@ def test_prompt_size_on_synthetic(syn_db):
     """Even with a long quote and long context, prompts for 30 synthetic rulings stay small.
 
     This makes sure the prompt only sends short parts of the ruling, never the whole text,
-    so it stays under 12 KB for any ruling size.
+    so it stays under 16 KB for any ruling size.
     """
     from brief_auditor.datatypes import CitationItem, CitationUse
     for rec in syn_db.records[:30]:
