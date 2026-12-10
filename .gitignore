@@ -28,3 +28,4 @@ app/agent/data/cases.jsonl
 runs/
 my-requests.jsonl
 .claude/
+.idea
