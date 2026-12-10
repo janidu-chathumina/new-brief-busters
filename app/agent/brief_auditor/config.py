@@ -127,9 +127,11 @@ ONE_PAGE_CHARS = 3_000
 # A record with no case_name: the brief's name is checked against this much text from the
 # top of the ruling (its caption with the parties).
 CAPTION_CHARS = 1_500
-# A record with no text whose name scores at most this against the brief's name (no party
-# word in common) is FLAGGED WRONG_NAME, not CANNOT_VERIFY (checks.unavailable_wrong_name).
-UNAVAILABLE_WRONG_NAME_MAX = 0.2
+# A brief name that scores at most this against the record's name (no party word in common)
+# is a proven WRONG_NAME, whatever the model says (checks.proven_wrong_name). Only for a
+# record WITH text: a record without text stays CANNOT_VERIFY (the contract's rule; exam
+# brief 34 still failed when 986 F.2d 1418, with no text, was flagged WRONG_NAME).
+NAME_PROVEN_WRONG_MAX = 0.2
 # The first page mark of a reporter comes at most this many pages after its first page
 # (casedb.marker_cite): headnotes and a syllabus may fill the first pages.
 MARKER_START_MAX = 5

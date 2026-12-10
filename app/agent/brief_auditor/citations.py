@@ -25,6 +25,8 @@ from .datatypes import BriefDoc, CitationItem, CitationUse
 # A pin cite right after a citation (or after an earlier pin).
 # Matches ", 220", ", at 220", " at 220" (no comma), ", 220-21", ", 220–222" (hyphen, en dash or em dash).
 # Group 1 = first pin page, group 2 = end of a range. (?![\d]) stops part-way numbers.
+# A footnote after a pin: "142 n.3", "142 & n.3", "142 nn.3-4".
+_PIN_NOTE_RE = re.compile(r"\s*(?:&\s*)?nn?\.\s?\d")
 _PIN_RE = re.compile(r"(?:\s*,\s*(?:at\s+)?|\s+at\s+)(\d{1,5})(?:\s*[-–—]\s*(\d{1,5}))?(?![\d])")
 # A quotation in straight or curly double quotes: "the duty is absolute".
 # 8 to 1500 characters, with no other double quote inside, shortest match first.
@@ -35,7 +37,10 @@ _SUFFIX = r"(?:LLC|L\.L\.C\.|Inc\.|Co\.|Corp\.|Ltd\.|L\.P\.|N\.A\.|P\.C\.)"
 # One party name: a capitalised word, then more capitalised words, small joining words
 # (of, the, and, &, de, for, in, on) or ", Inc."-style endings.
 # Examples: "Smith", "Board of Educ.", "Acme Tools, Inc.", "Lee & Sons".
-_PARTY = rf"[A-Z][\w'&.\-]*(?:,\s+{_SUFFIX}|\s+(?:[A-Z][\w'&.\-]*|of|the|and|&|de|for|in|on))*"
+# A curly apostrophe counts like a straight one: "Nat’l", "Dep’t" (cut there, the name
+# became "Weisberg v. Dep" and a right name was flagged WRONG_NAME).
+# Company endings may be printed in lower case ("Mt. Emmons Mining co. v. Babbitt").
+_PARTY = rf"[A-Z][\w'’&.\-]*(?:,\s+{_SUFFIX}|\s+(?:[A-Z][\w'’&.\-]*|of|the|and|&|de|for|in|on|co\.|inc\.|corp\.))*"
 # A case name: "Party v. Party", e.g. "Smith v. Board of Educ.". Lower-case "v." only:
 # a capital "V." is far more often a heading number ("Title V. Smith Co., 412 ...",
 # "Exhibit V. The court in Harlow, ...") and would make a false name and a false WRONG_NAME.
@@ -340,6 +345,32 @@ def _move_follow_on(text: str, prev: CitationUse | None, prev_ce: int, cs: int, 
     return max(cs, prev_ce + s0), prev_ce + s0
 
 
+# The parentheticals right after a citation's pins: ", 142 n.3 (1989) (“...”) (citation
+# omitted)". Up to 40 characters before the first one (a footnote "n.3", a comma), no
+# sentence end, ";" or quote mark.
+_PAREN_LEAD_RE = re.compile(r"(?:[^();.“”\"]|\bnn?\.){0,40}\([^()]{0,600}\)")
+_PAREN_MORE_RE = re.compile(r"\s*\([^()]{0,600}\)")
+
+
+def _parens_end(text: str, after_pins: int) -> int:
+    """Offset after the parentheticals that follow a citation (after_pins if there are none).
+
+    Why: in a string citation "A, 705 F.2d 1344 (1983) (“q1”); B, 492 U.S. 136 (1989)
+    (“q2”)", q1 sits in A's parenthetical, so it is A's quote, not B's. Searching back from
+    B, q1 was the nearest quote: B was checked against A's words (a false MISQUOTE).
+    """
+    m = _PAREN_LEAD_RE.match(text, after_pins)
+    if not m:
+        return after_pins
+    end = m.end()
+    for _ in range(3):
+        m = _PAREN_MORE_RE.match(text, end)
+        if not m:
+            break
+        end = m.end()
+    return end
+
+
 def _quote_near(text: str, start: int, end: int, floor: int, floor_after: int | None = None) -> str | None:
     """Return the quote that goes with a citation, or None.
 
@@ -491,6 +522,7 @@ def find_uses(doc: BriefDoc, db: CaseDB) -> list[CitationUse]:
     # End of the previous citation: names and quotes are not searched before it.
     prev_end = 0
     prev_after = None  # offset after the previous citation's pins (its quote lead-in starts there)
+    prev_parens = 0  # end of the previous citation's parentheticals (a quote there is its own)
     prev_quote_end = 0  # end of the quote the previous citation introduced ("held: “...”"), if any
     prev_cs = 0  # context start of the previous citation (shared by a string citation)
     prev_ce = 0  # context end of the previous citation (follow-on sentences extend it)
@@ -552,16 +584,18 @@ def find_uses(doc: BriefDoc, db: CaseDB) -> list[CitationUse]:
             start=start, end=end,
             brief_case_name=_case_name_before(text, start, prev_end),
             quote=(_block_quote(doc, start, after_pins, prev_end, taken)
-                   or _quote_near(text, start, after_pins, prev_end, prev_after)),
+                   or _quote_near(text, start, after_pins, max(prev_end, prev_parens), prev_after)),
             # What the brief says the case stands for, for the judge's MISREPRESENTED_HOLDING
             # check (see _context_span). Bounded by prev_end like the name/quote lookups
             # above: without it, context can reach back into the PREVIOUS citation's own
             # quote and discussion, making the judge compare this case's holding against
             # another case's facts (E.g. "Greywater" reading "Strand"'s merger-clause text).
             context=text[cs:ce],
+            pin_note=bool(pins and _PIN_NOTE_RE.match(text, after_pins)),
         ))
         prev_end = end
         prev_after = after_pins
+        prev_parens = _parens_end(text, after_pins)
         prev_cs = cs
         prev_ce = ce
         # The quote this citation introduces belongs to it, not to the next citation.
@@ -571,6 +605,15 @@ def find_uses(doc: BriefDoc, db: CaseDB) -> list[CitationUse]:
 
 # A short form that repeats the citation just before it: "Id.", "Id. at 548", "id. at 9".
 _ID_RE = re.compile(r"(?<![A-Za-z])[Ii]d\.(?=[\s,:;)]|$)")
+
+
+# A short-form citation: volume, reporter, "at", page ("204 F.3d at 1130").
+_SHORT_FORM_RE = re.compile(r"\b(\d{1,4})\s+((?:[A-Z][A-Za-z]*\.?\s?(?:\d[a-z]{1,2}\.?\s?)?){1,4}?)\s*at\s+\d")
+
+
+def _rep_key(rep: str) -> str:
+    """A reporter for comparing: lower case, no spaces or dots ("F. 3d" = "F.3d")."""
+    return re.sub(r"[\s.]", "", rep).lower()
 
 
 def _id_uses(text: str, uses: list[CitationUse]) -> list[CitationUse]:
@@ -594,6 +637,17 @@ def _id_uses(text: str, uses: list[CitationUse]) -> list[CitationUse]:
         # Another full citation between the citation and the Id. would be the one meant.
         if any(u.end <= x.start < m.start() for x in uses if x is not u):
             continue
+        # A short form in between ("Landry, 204 F.3d at 1130-31; see also id. at 1130-32")
+        # is what the Id. repeats: use that case's full citation, or skip if it has none.
+        # Before, the Id. went to the last FULL citation (Freytag), whose ruling then got
+        # Landry's quote: QUOTE_NOT_FOUND (exam brief 31).
+        shorts = list(_SHORT_FORM_RE.finditer(text, u.end, m.start()))
+        if shorts:
+            sv, sr = int(shorts[-1].group(1)), _rep_key(shorts[-1].group(2))
+            same = [x for x in prev if x.volume == sv and _rep_key(x.reporter) == sr]
+            if not same:
+                continue
+            u = same[-1]
         pins, after = _pins(text, m.end())
         qa = _quote_after_span(text, after)
         quote = qa[0] if qa else None
