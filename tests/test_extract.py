@@ -483,3 +483,67 @@ def test_a_big_page_image_is_sent_as_jpeg_under_the_size_limit(monkeypatch):
     monkeypatch.setattr(config, "OCR_MAX_IMAGE_BYTES", len(png) - 1)
     out = extract._render(page, None)
     assert extract.image_format(out) == "jpeg" and len(out) < len(png)
+
+
+def _scan_with_strike():
+    """A page image (PNG at 200 DPI) and Textract-like WORD/LINE blocks for it.
+
+    Line 1 is plain, line 2 has its citation struck through, line 3 is underlined (inserted
+    text, which counts). The word boxes come from the PDF itself, as relative 0..1 boxes,
+    the way Textract gives them.
+    """
+    import pymupdf
+    doc = pymupdf.open()
+    page = doc.new_page(width=612, height=792)
+    lines = ["The governing rule is well settled in this state.",
+             "See Fairbanks v. Ostrowski, 393 Dun. Rep. 3d 455, 459 (Dun. 2011).",
+             "The authorities on this point are consistent."]
+    for i, t in enumerate(lines):
+        page.insert_text((72, 100 + 30 * i), t, fontsize=12)
+    words = page.get_text("words")
+    struck_line = [w for w in words if w[5] == 1]
+    y_mid = (struck_line[0][1] + struck_line[0][3]) / 2 + 1
+    page.draw_line((struck_line[0][0], y_mid), (struck_line[-1][2], y_mid), width=1.2)
+    under = [w for w in words if w[5] == 2]
+    page.draw_line((under[0][0], under[0][3] + 1.5), (under[-1][2], under[0][3] + 1.5), width=1)
+    png = page.get_pixmap(dpi=200).tobytes("png")
+    W, H = page.rect.width, page.rect.height
+    blocks, by_line = [], {}
+    for k, w in enumerate(words):
+        wid = f"w{k}"
+        blocks.append({"BlockType": "WORD", "Id": wid, "Text": w[4], "Geometry": {"BoundingBox": {
+            "Left": w[0] / W, "Top": w[1] / H, "Width": (w[2] - w[0]) / W, "Height": (w[3] - w[1]) / H}}})
+        by_line.setdefault(w[5], []).append(wid)
+    for ln, ids in sorted(by_line.items()):
+        blocks.insert(0, {"BlockType": "LINE", "Id": f"l{ln}", "Text": lines[ln],
+                          "Relationships": [{"Type": "CHILD", "Ids": ids}]})
+    blocks.sort(key=lambda b: (b["BlockType"] != "LINE", b["Id"]))
+    return png, blocks, lines
+
+
+def test_struck_words_in_a_scan_are_dropped_and_underlined_kept():
+    """A struck citation in a scanned page is not in the OCR text; underlined text is.
+
+    Struck text has been deleted from the brief: its citation is not an item (each extra
+    item costs 0.5). OCR reads struck words like any others, so code finds the line drawn
+    through the middle of the words (exam brief 22) and drops them.
+    """
+    from brief_auditor.extract import _textract_text, strike_lines
+    png, blocks, lines = _scan_with_strike()
+    strikes = strike_lines(png)
+    assert len(strikes) == 2  # the strike line and the underline
+    text = _textract_text(blocks, strikes)
+    assert "393" not in text and "Fairbanks" not in text
+    assert lines[0] in text and lines[2] in text
+
+
+def test_no_lines_keeps_textract_text_as_is():
+    """No strike lines: the LINE texts come back unchanged (no word rebuilding)."""
+    from brief_auditor.extract import _textract_text, strike_lines
+    import pymupdf
+    doc = pymupdf.open()
+    page = doc.new_page(width=612, height=792)
+    page.insert_text((72, 100), "Harlow v. Benning, 412 Dun. Rep. 3d 218, 219 (Dun. 2014).", fontsize=12)
+    assert strike_lines(page.get_pixmap(dpi=200).tobytes("png")) == []
+    _, blocks, lines = _scan_with_strike()
+    assert _textract_text(blocks, []).split("\n") == lines

@@ -169,6 +169,7 @@ class CaseDB:
         self._sent: dict[str, Sentences] = {}
         self._norm: dict[str, tuple[str, list[int]]] = {}
         self._opinions: dict[str, list[tuple[int, int, str]]] = {}
+        self._marker_cites: dict[str, str] = {}
         # Built once here, so every request only filters it by its own as_of date.
         # The overruled index: {overruled case_id: [edge, ...]}, every list sorted by date.
         # overrule_map is the same object (kept for older callers).
@@ -201,15 +202,57 @@ class CaseDB:
         return self.lookup(*p) if p else None
 
     def is_primary_reporter(self, rec: dict, reporter: str) -> bool:
-        """True if `reporter` is the reporter of the record's first citation.
+        """True if `reporter` is the reporter whose pages the ruling's `*219` marks count.
 
-        Why: the `*219` page markers in a ruling's text count pages of one reporter only.
-        We assume it is the first citation's reporter (DAY1: confirm on real data).
-        A pin cite in a parallel reporter uses different page numbers, so it cannot be
-        checked against these markers.
+        Why: the page markers in a ruling's text count pages of one reporter only. A pin
+        cite in a parallel reporter uses different page numbers, so it cannot be checked
+        against these markers.
         """
-        p = parse_cite((rec.get("citations") or [""])[0])
+        p = parse_cite(self.marker_cite(rec))
         return bool(p) and norm_reporter(p[1]) == norm_reporter(reporter)
+
+    def marker_cite(self, rec: dict) -> str:
+        """The citation whose page numbers the `*NNN` marks in the text count (cached).
+
+        It is the citation with the longest chain of fitting marks; the first citation
+        on a tie or when the text has no marks.
+        Why: in 39 real records the marks count a parallel reporter, e.g. 647 A.2d 454
+        is marked with the pages of 138 N.J. 2. Read against the first citation, every
+        mark was dropped, the ruling looked one page long and a right pin became
+        PIN_OUT_OF_RANGE (a hard error: exam briefs 26-34 ended CANNOT_VERIFY).
+        """
+        cid = rec.get("case_id")
+        if cid in self._marker_cites:
+            return self._marker_cites[cid]
+        cites = rec.get("citations") or [""]
+        text = rec.get("text") or ""
+        stars = [(int(m.group(1)), m.start()) for m in config.PAGE_MARKER_RE.finditer(text)]
+        best, best_n = cites[0], 0
+        for c in cites:
+            p = parse_cite(c)
+            if not p:
+                continue
+            chain = _marker_chain(p[2], [(k, o) for k, o in stars if p[2] <= k <= p[2] + 400],
+                                  config.PAGE_MARKER_MAX_STEP)
+            # A real chain starts within a few pages of the first page (headnotes and a
+            # syllabus come first: 138 N.J. 2 is marked from *6); marks that begin many
+            # pages later belong to another reporter or are footnote stars.
+            n = len(chain) if chain and chain[0][0] <= p[2] + config.MARKER_START_MAX else 0
+            if n > best_n:
+                best, best_n = c, n
+        if cid is not None:
+            self._marker_cites[cid] = best
+        return best
+
+    def pages_known(self, rec: dict) -> bool:
+        """True if code knows on which page each part of the ruling is.
+
+        Known when the text has page marks, or is short enough to be one page
+        (config.ONE_PAGE_CHARS; every Dunmore ruling has marks or is one page). A long
+        real ruling with no marks: its page numbers are unknown, so code must not say a
+        quote is on the wrong page (only a pin far outside the ruling is flagged).
+        """
+        return len(self.page_map(rec)) > 1 or len(rec.get("text") or "") <= config.ONE_PAGE_CHARS
 
     # ---- per-record caches
     def page_map(self, rec: dict) -> list[tuple[int, int]]:
@@ -231,8 +274,8 @@ class CaseDB:
         cid = rec["case_id"]
         if cid not in self._pages:
             text = rec.get("text") or ""
-            p = parse_cite((rec.get("citations") or [""])[0])
-            # First page from the primary citation ("412 Dun. Rep. 3d 218" -> 218).
+            p = parse_cite(self.marker_cite(rec))
+            # First page from the citation the marks count ("412 Dun. Rep. 3d 218" -> 218).
             first = p[2] if p else None
             cands: list[tuple[int, int]] = []
             for m in config.PAGE_MARKER_RE.finditer(text):
@@ -283,6 +326,11 @@ class CaseDB:
         Used to see if a pin cite is outside the ruling (PIN_OUT_OF_RANGE).
         """
         pm = self.page_map(rec)
+        if not self.pages_known(rec):
+            # No marks in a long ruling: a generous guess (CHARS_PER_PAGE_MIN is less text
+            # than any reporter page holds), so only a pin far outside is flagged.
+            n = len(rec.get("text") or "") // config.CHARS_PER_PAGE_MIN + 2
+            return pm[0][0], pm[0][0] + n
         return pm[0][0], pm[-1][0]
 
     def page_span(self, rec: dict, page: int) -> tuple[int, int] | None:

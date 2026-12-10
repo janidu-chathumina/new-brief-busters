@@ -21,7 +21,7 @@ import re
 
 from . import config
 from .casedb import CaseDB
-from .checks import code_verdict, codes, proven_misquote
+from .checks import code_verdict, codes, proven_misquote, unavailable_wrong_name
 from .datatypes import BriefDoc, CitationItem, Finding, Judgement
 from . import security as sec_mod
 from .textnorm import norm_gate
@@ -85,6 +85,9 @@ def decide(item: CitationItem, f: list[Finding], j: Judgement | None) -> tuple[s
         return "FLAGGED", "FABRICATED_CASE", 0.9
     if ("UNAVAILABLE" in c or (rec is not _NO_ITEM
                                and (rec.get("text_status") != "available" or not rec.get("text")))):
+        # No text to check, but a clearly different name needs none (checks.unavailable_wrong_name).
+        if unavailable_wrong_name(f):
+            return "FLAGGED", "WRONG_NAME", 0.8
         return "CANNOT_VERIFY", None, 0.9
     if j is None:
         # Code cannot check the holding, so code alone never gives VERIFIED: a brief can
@@ -195,9 +198,12 @@ def pick_evidence(verdict: str, et: str | None, item: CitationItem, f: list[Find
                 by = db.by_id[x.record_id]
                 return by["text"][x.span[0]:x.span[1]]
     if et == "WRONG_NAME" and config.WRONG_NAME_EVIDENCE == "caption":
-        first = text.split("\n", 1)[0].strip()
-        if len(first) >= config.EVIDENCE_MIN_CHARS:
-            return first
+        # The first caption line long enough to be evidence: in real records the first
+        # line is often just the citation ("30 F.3d 224", under 12 chars); the parties
+        # follow on the next lines.
+        for line in text[:2000].split("\n")[:15]:
+            if len(line.strip()) >= config.EVIDENCE_MIN_CHARS:
+                return line.strip()
     if j and j.support_quote:
         sp = _find_norm(db, rec, j.support_quote)
         if sp:
@@ -243,7 +249,7 @@ def support_page_check(item: CitationItem, f: list[Finding], j: Judgement | None
         return None
     from .citations import primary_use
     use = primary_use(item, db)
-    if not use.pins or not db.is_primary_reporter(rec, use.reporter):
+    if not use.pins or not db.is_primary_reporter(rec, use.reporter) or not db.pages_known(rec):
         return None
     sp = _find_norm(db, rec, j.support_quote)
     if not sp:
@@ -349,8 +355,10 @@ def build_response(items: list[CitationItem], findings: dict[str, list[Finding]]
             if len(ev) < config.EVIDENCE_MIN_CHARS or not src_ok or _leaks(ev, [], tokens):  # tokens only: rulings may share words with brief sentences
                 ev = None
         # VERIFIED or FLAGGED needs evidence (positive proof). Without it, abstain.
-        # FABRICATED_CASE is the exception: there is no ruling to quote.
-        if v != "CANNOT_VERIFY" and et != "FABRICATED_CASE" and not ev:
+        # Exceptions, with no ruling text to quote: FABRICATED_CASE, and WRONG_NAME on a
+        # record without text (the name comes from the record, not from its text).
+        no_text = it.record is None or not it.record.get("text")
+        if v != "CANNOT_VERIFY" and et != "FABRICATED_CASE" and not ev and not (et == "WRONG_NAME" and no_text):
             v, et, conf = "CANNOT_VERIFY", None, min(conf, 0.5)
         # Build the item with only the allowed fields (an extra field = invalid output).
         entry = {"key": it.key, "verdict": v, "error_type": et if v == "FLAGGED" else None}

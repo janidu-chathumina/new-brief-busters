@@ -121,6 +121,21 @@ CASES_URL = os.environ.get("CASES_URL", "")    # fallback download (<Leaderboard
 # end there (no 6th digit), so a long number after a star is not read as a page.
 PAGE_MARKER_RE = re.compile(r"\*(\d{1,5})(?=\D|$)")
 PAGE_MARKER_MAX_STEP = 25      # a marker may jump at most this many pages (guards footnote stars)
+# A real ruling with no page marks and more text than this is longer than one page, so
+# its page numbers are unknown (casedb.pages_known). Dunmore rulings are under 2,700 chars.
+ONE_PAGE_CHARS = 3_000
+# A record with no case_name: the brief's name is checked against this much text from the
+# top of the ruling (its caption with the parties).
+CAPTION_CHARS = 1_500
+# A record with no text whose name scores at most this against the brief's name (no party
+# word in common) is FLAGGED WRONG_NAME, not CANNOT_VERIFY (checks.unavailable_wrong_name).
+UNAVAILABLE_WRONG_NAME_MAX = 0.2
+# The first page mark of a reporter comes at most this many pages after its first page
+# (casedb.marker_cite): headnotes and a syllabus may fill the first pages.
+MARKER_START_MAX = 5
+# For such a ruling the page range is guessed with this many chars per page: less than any
+# reporter page holds, so the guess is too long, never too short (no false PIN_OUT_OF_RANGE).
+CHARS_PER_PAGE_MIN = 1_500
 
 # DAY1: how a dissent / concurrence starts in the ruling text.
 # Three forms, each at the start of a line, with an optional page marker before it:
@@ -409,6 +424,9 @@ OCR_MAX_IMAGES_PER_PAGE = 3    # images OCR'd per text page, largest first (logo
 # Largest image sent to OCR. The vision model refuses images over 3.75 MB; a bigger page
 # image is sent as JPEG, at a lower DPI if needed (extract._render).
 OCR_MAX_IMAGE_BYTES = 3_500_000
+# A dark horizontal run at least this share of the image width is a line (strike_lines in
+# extract.py): 2% is 34 px at 200 DPI, about one em, longer than any part of a letter.
+OCR_STRIKE_MIN_LEN = 0.02
 OCR_DPI = 200                  # render quality for OCR: sharp enough to read, small to send
 OCR_MAX_WORKERS = 4            # pages OCR'd at the same time (speed vs. Textract limits)
 HIDDEN_MIN_FONT = 3.0          # pt

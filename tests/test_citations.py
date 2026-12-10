@@ -392,3 +392,18 @@ def test_quote_in_the_second_parenthetical_is_this_citations(tiny_db):
          "a legitimate interest”).")
     u = find_uses(doc_of(t), tiny_db)[0]
     assert u.quote == "Protection against ordinary competition is a legitimate interest"
+
+
+def test_bare_id_after_another_id_does_not_take_its_quote(tiny_db):
+    """A bare "Id." in a later sentence has no quote of its own.
+
+    Exam brief 34: “...” Id. at 547, 550. More text. Id.; The quote belongs to the first
+    Id. Given to the bare Id. (pin 547), the quote's other copy (in the syllabus) gave a
+    false WRONG_PAGE.
+    """
+    text = ("Courts agree. Harlow v. Benning, 412 Dun. Rep. 3d 218, 219. A party may not wait, and "
+            "“acceptance of rent never waives a breach.” Id. at 221. Furthermore, the court need "
+            "not search the record for arguments. Id.; see also nothing more.")
+    it = find_items(doc_of(text), tiny_db)[0]
+    quoted = [u for u in it.uses if u.quote]
+    assert len(quoted) == 1 and quoted[0].pins == [221]

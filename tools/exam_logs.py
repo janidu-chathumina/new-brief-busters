@@ -3,6 +3,7 @@
     python -m tools.exam_logs                 # last 3 hours
     python -m tools.exam_logs --hours 12      # a longer window
     python -m tools.exam_logs --show REQUEST_ID   # print one full request and response
+    python -m tools.exam_logs --file ~/Downloads/logs-insights-results.json   # a console export
 
 What it does: the pipeline logs one "exchange_request" and one "exchange_response" JSON
 line per request (brief_auditor/pipeline.py, audit()). This reads them from the runtime's
@@ -12,7 +13,8 @@ abstain, Gateway status, LLM calls, seconds and any error.
 Why: the leaderboard shows only totals. This shows what the exam sent and what we
 answered for each case, so failing patterns (abstains, Gateway errors, slow briefs, many
 CANNOT_VERIFY) can be found.
-Needs AWS credentials (the same terminal as agentcore deploy). Exam requests have
+Needs AWS credentials (the same terminal as agentcore deploy), or --file: a CloudWatch Logs
+Insights export from the AWS console (JSON or CSV with the @timestamp and @message columns). Exam requests have
 opaque request IDs; our own --remote runs use "practice-brief-NN".
 """
 import argparse
@@ -81,15 +83,56 @@ def fetch(region: str, hours: float, group: str | None) -> list[dict]:
     return sorted(out, key=lambda x: x["ts"])
 
 
+def read_export(path: str) -> list[dict]:
+    """Exchange lines from a CloudWatch Logs Insights export (JSON or CSV), oldest first.
+
+    Console: Logs Insights, query the runtime's log group for "exchange_", then
+    "Export results" -> "Download table (JSON)" (or CSV). Each row has @timestamp and
+    @message. Why: lets the logs be read without AWS credentials in this terminal.
+    """
+    import csv
+    from datetime import datetime, timezone
+    text = Path(path).expanduser().read_text(encoding="utf-8-sig")
+    try:
+        rows = json.loads(text)
+        if isinstance(rows, dict):
+            rows = rows.get("results") or rows.get("events") or []
+    except json.JSONDecodeError:
+        rows = list(csv.DictReader(text.splitlines(keepends=True)))
+    out, seen = [], set()
+    for r in rows:
+        if isinstance(r, list):  # the API shape: [{"field": ..., "value": ...}, ...]
+            r = {f.get("field"): f.get("value") for f in r}
+        msg = r.get("@message") or r.get("message") or ""
+        if isinstance(msg, dict):  # the JSON export keeps an OpenTelemetry record as an object
+            msg = json.dumps(msg)
+        obj = parse(msg)
+        if not obj:
+            continue
+        k = obj.get("event"), obj.get("request_id")
+        if k in seen:
+            continue
+        seen.add(k)
+        ts = r.get("@timestamp") or r.get("timestamp") or ""
+        try:
+            ms = int(ts) if str(ts).isdigit() else int(datetime.strptime(str(ts)[:23], "%Y-%m-%d %H:%M:%S.%f")
+                                                       .replace(tzinfo=timezone.utc).timestamp() * 1000)
+        except ValueError:
+            ms = 0
+        out.append({"ts": ms, "log_group": "export", **obj})
+    return sorted(out, key=lambda x: x["ts"])
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--hours", type=float, default=3)
     ap.add_argument("--region", default=os.environ.get("AWS_REGION", "us-east-1"))
     ap.add_argument("--group", help="log group name (default: every AgentCore runtime group)")
     ap.add_argument("--show", help="print the full request and response of one request_id")
+    ap.add_argument("--file", help="read a CloudWatch Logs Insights export (JSON/CSV) instead of AWS")
     a = ap.parse_args()
 
-    lines = fetch(a.region, a.hours, a.group)
+    lines = read_export(a.file) if a.file else fetch(a.region, a.hours, a.group)
     out = ROOT / "runs" / f"exam-logs-{time.strftime('%Y%m%d-%H%M%S')}.jsonl"
     out.parent.mkdir(exist_ok=True)
     out.write_text("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in lines))
@@ -102,7 +145,8 @@ def main() -> int:
                 print(json.dumps(x, indent=1, ensure_ascii=False))
         return 0
 
-    print(f"{len(reqs)} requests, {len(resps)} responses in the last {a.hours:g} h -> {out.relative_to(ROOT)}\n")
+    where = f"in {a.file}" if a.file else f"in the last {a.hours:g} h"
+    print(f"{len(reqs)} requests, {len(resps)} responses {where} -> {out.relative_to(ROOT)}\n")
     print(f"{'time':<8} {'request_id':<34} {'as_of':<10} {'brief':<26} {'n':>2}  {'verdicts':<26} "
           f"{'gateway':<14} {'llm':>3} {'secs':>5}  note")
     totals, gw = Counter(), Counter()
@@ -136,6 +180,12 @@ def main() -> int:
               f"{str(q.get('as_of', '')):<10} {brief:<26} {len(items):>2}  "
               f"{', '.join(f'{k} {n}' for k, n in sorted(v.items()))[:26]:<26} "
               f"{gwcol[:14]:<14} {st.get('llm_calls', 0) or 0:>3} {st.get('total') or 0:>5.1f}  {note}")
+        # Why each CANNOT_VERIFY item ended there (pipeline logs code codes + judge verdict).
+        diag = st.get("diag") or {}
+        for i in items:
+            d = diag.get(i.get("key"))
+            if i.get("verdict") == "CANNOT_VERIFY" and d:
+                print(f"{'':10}CANNOT_VERIFY {i['key'][:30]:<30} codes {','.join(d.get('codes') or [])}  judge {d.get('judge')}")
     print(f"\nverdicts: {dict(totals)}")
     print(f"gateway:  {dict(gw)}   (\"ok\" = the Gateway tool call worked; Architecture counts these)")
     return 0
