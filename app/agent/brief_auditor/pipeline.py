@@ -249,6 +249,8 @@ def audit_with_stats(request: dict) -> tuple[dict, dict]:
         # overruled the judge, or an unsure judge), without the brief itself.
         try:
             stats["diag"] = {it.key: {"codes": sorted({f.code for f in findings.get(it.key, [])}),
+                                      "uses": len(it.uses),
+                                      "quotes": sum(1 for u in it.uses if u.quote),
                                       "judge": ([judgements[it.key].verdict, judgements[it.key].error_type,
                                                  round(float(judgements[it.key].confidence), 2)]
                                                 if judgements.get(it.key) else None)}
@@ -330,7 +332,8 @@ def audit(request: dict) -> dict:
     if config.LOG_EXCHANGES:
         try:
             summary = {k: stats.get(k) for k in ("total", "items", "llm_calls", "gateway", "gateway_calls", "gateway_error", "ocr_pages", "page_words",
-                                                  "warnings", "error", "security", "stages", "diag", "cannot_verify_breakdown")}
+                                                  "warnings", "error", "security", "stages", "diag",
+                                                  "cannot_verify_breakdown", "escalations")}
             line = json.dumps({"event": "exchange_response", "request_id": rid, "stats": summary,
                                "response": resp}, ensure_ascii=False)
             # CloudWatch keeps up to 256 KB per event; a bigger response is cut (still marked).

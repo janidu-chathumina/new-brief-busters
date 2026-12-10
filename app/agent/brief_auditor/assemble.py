@@ -21,7 +21,7 @@ import re
 
 from . import config
 from .casedb import CaseDB
-from .checks import code_verdict, codes, proven_misquote, proven_wrong_name
+from .checks import code_verdict, codes, locate_quote, proven_misquote, proven_wrong_name
 from .datatypes import BriefDoc, CitationItem, Finding, Judgement
 from . import security as sec_mod
 from .textnorm import norm_gate
@@ -152,6 +152,25 @@ def decide(item: CitationItem, f: list[Finding], j: Judgement | None) -> tuple[s
 
 
 # ------------------------------------------------------------------ evidence
+def _find_norm_all(db: CaseDB, rec: dict, phrase: str) -> list[tuple[int, int]]:
+    """Every place a phrase occurs in a ruling (same matching as _find_norm), in text order.
+
+    Why: some records hold the opinion twice (a first copy whose page marks were not read,
+    so it all counts as the first page, then a clean copy). The support passage is on the
+    pin page in the clean copy only (exam brief 31: 501 U.S. 868 at 878-79 was turned from
+    a right VERIFIED into CANNOT_VERIFY by the first copy's "page 868").
+    """
+    norm, idx = db.normed(rec)
+    p = norm_gate(config.PAGE_MARKER_RE.sub(" ", phrase)).strip(" .\"'")
+    if len(p) < config.EVIDENCE_MIN_CHARS:
+        return []
+    out, k = [], norm.find(p)
+    while k >= 0 and len(out) < 10:
+        out.append((idx[k], idx[k + len(p) - 1] + 1))
+        k = norm.find(p, k + 1)
+    return out
+
+
 def _find_norm(db: CaseDB, rec: dict, phrase: str) -> tuple[int, int] | None:
     """Find a phrase in a ruling, ignoring small differences in spaces, quotes and case.
 
@@ -227,6 +246,21 @@ def pick_evidence(verdict: str, et: str | None, item: CitationItem, f: list[Find
             sp = _find_norm(db, rec, piece)
             if sp:
                 return _sentence(db, rec, sp)
+        # The model often copies its passage with small changes (a word dropped, spelling).
+        # Then the closest passage, if it is nearly the same, is still the support: without
+        # it a right VERIFIED with no quote in the brief lost its evidence and became
+        # CANNOT_VERIFY (exam brief 27, 326 F.3d 1309).
+        try:
+            res = locate_quote(db, rec, j.support_quote, item.uses[0].pins if item.uses else None)
+        except Exception:
+            res = None
+        if res and res[1] and res[2] >= config.SUPPORT_FUZZY_MIN:
+            # A fuzzy window may take a word of the sentence before it: use the sentence
+            # at the middle of the match.
+            mid = (res[1][0] + res[1][1]) // 2
+            s, e = db.sentences(rec).at(mid)
+            if e - s >= config.EVIDENCE_MIN_CHARS:
+                return text[s:e]
     for code in ("QUOTE_EXACT", "QUOTE_ALTERED"):
         for x in f:
             if x.code == code and x.span and x.record_id is None:
@@ -283,13 +317,17 @@ def support_page_check(item: CitationItem, f: list[Finding], j: Judgement | None
     use = primary_use(item, db)
     if not use.pins or not db.is_primary_reporter(rec, use.reporter) or not db.pages_known(rec):
         return None
-    sp = _find_norm(db, rec, j.support_quote)
-    if not sp:
+    spans = _find_norm_all(db, rec, j.support_quote)
+    if not spans:
         return None
     # The phrase may cross a page break, so accept any pin within its first..last page.
-    p0, p1 = db.page_of(rec, sp[0]), db.page_of(rec, sp[1] - 1)
-    if any(p0 <= p <= p1 for p in use.pins):
-        return None
+    # Any copy of the passage on a pin page is enough (a ruling printed twice).
+    for a, b in spans:
+        q0, q1 = db.page_of(rec, a), db.page_of(rec, b - 1)
+        if any(q0 <= p <= q1 for p in use.pins):
+            return None
+    sp = spans[0]
+    p0 = db.page_of(rec, sp[0])
     return Finding("SUPPORT_OFF_PIN", f"supporting passage on page {p0}, brief cites {use.pins}", span=sp)
 
 

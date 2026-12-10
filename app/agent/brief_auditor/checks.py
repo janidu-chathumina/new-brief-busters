@@ -247,10 +247,13 @@ def _map_span(idx: list[int], s: int, e: int) -> tuple[int, int]:
 
 
 # Spelling variants made one form, longest ending first: British "-our" (favour), "-ise"
-# (recognise), and the "-or"/"-er" agent nouns (requestor/requester, advisor/adviser).
+# (recognise), the "-or"/"-er" agent nouns (requestor/requester, advisor/adviser) and a
+# doubled "l" before -ed/-ing (imperilled/imperiled).
 _SPELLING = [(re.compile(r"(?<=[a-z]{3})our(s?)$"), r"or\1"),
              (re.compile(r"(?<=[a-z]{3})is(e|es|ed|ing|ation|ations)$"), r"iz\1"),
-             (re.compile(r"(?<=[a-z]{4})(?:or|er)(s?)$"), r"er\1")]
+             (re.compile(r"(?<=[a-z]{4})(?:or|er)(s?)$"), r"er\1"),
+             # British double "l" (imperilled, travelled, cancelling): exam brief 28.
+             (re.compile(r"(?<=[a-z]{3}[aeiou])ll(ed|ing)$"), r"l\1")]
 
 
 def _canon(word: str) -> str:
@@ -359,9 +362,14 @@ def locate_quote(db: CaseDB, rec: dict, quote: str, pins: list[int] | None = Non
                 if r > bestj[0] + 1e-9:
                     bestj = (r, j, min(len(words), j + L))
         cands.append(bestj)
-    # Highest score wins; on a tie, the court's own opinion beats a dissent or a reprint at
-    # the end of the record (a ruling printed twice puts its footnotes after the dissent).
-    best = max(cands, key=lambda c: (round(c[0], 6), db.opinion_kind(rec, idx[tw[c[1]][1]]) == "majority",
+    # Highest score wins; on a tie, a copy on the brief's pin page wins first (a record that
+    # holds the opinion twice, the first copy without page marks: exam brief 28, Olmstead at
+    # 485 was reported "found on page 438"), then the court's own opinion beats a dissent or
+    # a reprint at the end of the record (a ruling printed twice puts its footnotes after the dissent).
+    def on_pin(c) -> bool:
+        return bool(pins) and db.page_of(rec, idx[tw[c[1]][1]]) in pins
+
+    best = max(cands, key=lambda c: (round(c[0], 6), on_pin(c), db.opinion_kind(rec, idx[tw[c[1]][1]]) == "majority",
                                      -c[1]), default=(0.0, 0, 0))
     score, a, b = best
     # Below config.QUOTE_FUZZY_MIN (0.60) the passage is too different to be "the same

@@ -36,6 +36,33 @@ except Exception as e:  # the pipeline retries on first request and abstains if 
     logging.getLogger(__name__).warning("case db not loaded at import: %s", e)
 
 
+def _warm_up() -> None:
+    """Load the request path's heavy libraries now, at start-up, not on a request's clock.
+
+    In the exam logs the slow briefs were the cold ones: fetch 2 s (vs 0.1), extract 8-15 s
+    (vs 0.8), Gateway 7-9 s (vs 2-4), because pymupdf, httpx, Strands, the MCP/SigV4
+    client and boto3 were first imported inside the request. They set the p95 latency
+    (Speed score). No network call is made here; every step may fail without harm.
+    """
+    steps = [
+        ("pymupdf", lambda: __import__("pymupdf").open().new_page().get_text()),
+        ("httpx", lambda: __import__("httpx")),
+        ("strands", lambda: (__import__("strands"), __import__("strands.models", fromlist=["BedrockModel"]))),
+        ("mcp", lambda: (__import__("mcp_proxy_for_aws.client", fromlist=["x"]),
+                         __import__("strands.tools.mcp", fromlist=["MCPClient"]))),
+        ("judge schema", lambda: __import__("brief_auditor.judge", fromlist=["x"])._judgement_model()),
+        ("boto3", lambda: __import__("boto3").client("textract", region_name=os.environ.get("AWS_REGION", "us-east-1"))),
+    ]
+    for name, step in steps:
+        try:
+            step()
+        except Exception as e:  # warm-up is only a speed-up; never fail start-up
+            logging.getLogger(__name__).info("warm-up %s skipped: %s", name, type(e).__name__)
+
+
+_warm_up()
+
+
 @app.entrypoint
 def invoke(payload, context=None):
     """Handle one request: a batch audit request object, or a chat message.

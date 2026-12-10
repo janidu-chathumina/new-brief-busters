@@ -5,10 +5,9 @@
   </component>
   <component name="ChangeListManager">
     <list default="true" id="a3cfc27d-6b48-4354-b692-04eaef3f5f32" name="Changes" comment="">
-      <change beforePath="$PROJECT_DIR$/app/agent/brief_auditor/config.py" beforeDir="false" afterPath="$PROJECT_DIR$/app/agent/brief_auditor/config.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/app/agent/brief_auditor/extract.py" beforeDir="false" afterPath="$PROJECT_DIR$/app/agent/brief_auditor/extract.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/app/agent/brief_auditor/judge.py" beforeDir="false" afterPath="$PROJECT_DIR$/app/agent/brief_auditor/judge.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tests/test_extract.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/test_extract.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/.idea/workspace.xml" beforeDir="false" afterPath="$PROJECT_DIR$/.idea/workspace.xml" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/app/agent/brief_auditor/chat.py" beforeDir="false" afterPath="$PROJECT_DIR$/app/agent/brief_auditor/chat.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/app/agent/main.py" beforeDir="false" afterPath="$PROJECT_DIR$/app/agent/main.py" afterDir="false" />
     </list>
     <option name="SHOW_DIALOG" value="false" />
     <option name="HIGHLIGHT_CONFLICTS" value="true" />
@@ -31,21 +30,21 @@
     <option name="hideEmptyMiddlePackages" value="true" />
     <option name="showLibraryContents" value="true" />
   </component>
-  <component name="PropertiesComponent"><![CDATA[{
-  "keyToString": {
-    "ModuleVcsDetector.initialDetectionPerformed": "true",
-    "RunOnceActivity.ShowReadmeOnStart": "true",
-    "RunOnceActivity.git.unshallow": "true",
-    "RunOnceActivity.typescript.service.memoryLimit.init": "true",
-    "codeWithMe.voiceChat.enabledByDefault": "false",
-    "git-widget-placeholder": "fix/partial-overruling",
-    "kotlin-language-version-configured": "true",
-    "last_opened_file_path": "/home/janiduc/HACKATHON 2026/new-brief-busters",
-    "node.js.selected.package.tslint": "(autodetect)",
-    "nodejs_package_manager_path": "npm",
-    "ts.external.directory.path": "/home/malikshi/Desktop/new-brief-busters/agentcore/cdk/node_modules/typescript/lib"
+  <component name="PropertiesComponent">{
+  &quot;keyToString&quot;: {
+    &quot;ModuleVcsDetector.initialDetectionPerformed&quot;: &quot;true&quot;,
+    &quot;RunOnceActivity.ShowReadmeOnStart&quot;: &quot;true&quot;,
+    &quot;RunOnceActivity.git.unshallow&quot;: &quot;true&quot;,
+    &quot;RunOnceActivity.typescript.service.memoryLimit.init&quot;: &quot;true&quot;,
+    &quot;codeWithMe.voiceChat.enabledByDefault&quot;: &quot;false&quot;,
+    &quot;git-widget-placeholder&quot;: &quot;fix/partial-overruling&quot;,
+    &quot;kotlin-language-version-configured&quot;: &quot;true&quot;,
+    &quot;last_opened_file_path&quot;: &quot;/home/janiduc/HACKATHON 2026/new-brief-busters&quot;,
+    &quot;node.js.selected.package.tslint&quot;: &quot;(autodetect)&quot;,
+    &quot;nodejs_package_manager_path&quot;: &quot;npm&quot;,
+    &quot;ts.external.directory.path&quot;: &quot;/home/malikshi/Desktop/new-brief-busters/agentcore/cdk/node_modules/typescript/lib&quot;
   }
-}]]></component>
+}</component>
   <component name="SharedIndexes">
     <attachedChunks>
       <set>

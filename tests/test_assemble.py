@@ -320,6 +320,42 @@ def test_practice_401_540_with_an_unsure_model():
     assert decide(it, f, Judgement("CANNOT_VERIFY", None, None, 0.5, ""))[:2] == ("FLAGGED", "MISQUOTE")
 
 
+def test_fuzzy_support_quote_still_gives_evidence(tiny_db):
+    """The AI's support passage, copied with a small change, still gives evidence.
+
+    "voidable and not void" is not word for word in the ruling ("voidable, not void").
+    Code finds the closest passage (nearly the same) and cuts the ruling's own sentence.
+    Without this, a right VERIFIED with no quote in the brief lost its evidence and became
+    CANNOT_VERIFY (exam brief 27).
+    """
+    doc = doc_of("A contract signed under duress can be undone. Harlow v. Benning, 412 Dun. Rep. 3d 218, 221.")
+    items = find_items(doc, tiny_db)
+    f = {i.key: run_checks(i, tiny_db, "2020-01-01") for i in items}
+    j = {"412 Dun. Rep. 3d 218": Judgement(
+        "VERIFIED", None, "A contract signed under economic duress is voidable and not void", 0.9, "")}
+    x = build_response(items, f, j, tiny_db, "2020-01-01", doc)["items"][0]
+    assert x["verdict"] == "VERIFIED"
+    assert x["evidence"] == "A contract signed under economic duress is voidable, not void."
+
+
+def test_support_passage_on_pin_in_second_copy():
+    """A ruling printed twice: the support passage counts as on the pin if ANY copy is there.
+
+    The first copy has no page marks (it all counts as the first page, 218); the second
+    copy puts the passage on page 221, the pin. That is not a wrong page (exam brief 31).
+    """
+    from brief_auditor.casedb import CaseDB
+    body = "A contract signed under economic duress is voidable, not void.\n"
+    text = ("HARLOW v. BENNING\n" + "The tenant appeals.\n" + body
+            + "*218 OPINION\nThe tenant appeals.\n*219 More.\n*220 More.\n*221 " + body)
+    db = CaseDB([{"case_id": "a", "case_name": "Harlow v. Benning", "citations": ["412 Dun. Rep. 3d 218"],
+                  "court": "Supreme Court of Dunmore", "date_filed": "2019-03-11",
+                  "text_status": "available", "text": text}])
+    doc = doc_of("A contract signed under duress can be undone. Harlow v. Benning, 412 Dun. Rep. 3d 218, 221.")
+    items = find_items(doc, db)
+    f = {i.key: run_checks(i, db, "2020-01-01") for i in items}
+    j = {"412 Dun. Rep. 3d 218": Judgement("VERIFIED", None, "economic duress is voidable, not void", 0.9, "")}
+    assert build_response(items, f, j, db, "2020-01-01", doc)["items"][0]["verdict"] == "VERIFIED"
 def _one_ruling_db(text):
     from brief_auditor.casedb import CaseDB
     return CaseDB([{"case_id": "c", "case_name": "Harlow v. Benning", "citations": ["412 Dun. Rep. 3d 218"],

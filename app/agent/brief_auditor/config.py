@@ -112,6 +112,10 @@ OVERLAP_PASSAGES = 2           # of them, paragraphs that share the most words w
 # the 20:30 and 21:30 exam runs of 10 Dec and changed 20+ answers on briefs 13-25; the exam
 # score fell from 16 to 14 passed, so the 3-passage view of the 16-pass run is restored.
 FULL_RULING_CHARS = 0
+# A ruling longer than this (the real federal ones; every Dunmore ruling is under 2,700) picks
+# its "closest" passages by fixed windows (judge._closest_windows), not by paragraphs.
+LONG_RULING_CHARS = 20_000
+CLOSE_WINDOW_CHARS = 600       # window size for finding the ruling part closest to the brief
 
 # ---------------------------------------------------------------- case database
 CASES_PATH = os.environ.get("CASES_PATH", "")  # empty -> app/agent/data/cases.jsonl
@@ -425,6 +429,7 @@ ERROR_PRIORITY = ["FABRICATED_CASE", "WRONG_NAME", "OVERRULED", "MISQUOTE", "WRO
 # The contract: evidence must be at least 12 characters copied from the ruling, or the
 # whole item scores 0. We never send shorter evidence.
 EVIDENCE_MIN_CHARS = 12
+SUPPORT_FUZZY_MIN = 0.80       # the model's support passage, when not exact, must be this close to be evidence
 # Evidence fallback 7 (assemble.pick_evidence): a majority sentence must share at least this
 # many words (4+ letters, not filler) with what the brief says about the case.
 EVIDENCE_OVERLAP_MIN = 3
