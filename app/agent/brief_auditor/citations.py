@@ -385,11 +385,18 @@ def _quote_near(text: str, start: int, end: int, floor: int, floor_after: int | 
     after = text[end:end + 700]
     # Up to 40 characters of non-parenthesis text (court and year, a comma), then one
     # parenthetical of up to 600 characters: ", (Dun. 2001) (holding that “...”)".
+    # The first parenthetical is often only the court and year, and the quote sits in the
+    # next one: ", 540 (Dun. Ct. App. 2013) (“Protection against ...”)". So look at up to
+    # two parentheticals in a row. Missing it, the judge was told "no quote" and answered
+    # CANNOT_VERIFY on a plain MISQUOTE (practice briefs 1 and 3).
     m = re.match(r"[^()]{0,40}\(([^()]{0,600})\)", after)
-    if m:
+    for _ in range(2):
+        if not m:
+            break
         q = _QUOTE_RE.search(m.group(1))
         if q:
             return re.sub(r"\s+", " ", q.group(1)).strip()
+        m = re.compile(r"\s*\(([^()]{0,600})\)").match(after, m.end())
     return None
 
 
