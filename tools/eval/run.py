@@ -168,6 +168,11 @@ def main() -> int:
     # DASHBOARD_URL: the real leaderboard URL. Practice requests contain the placeholder
     # "https://LEADERBOARD" in brief_url, which is replaced with this below.
     dash = os.environ.get("DASHBOARD_URL", "")
+    # Without it every brief fails to download ("internal error: ConnectError", score 0.3),
+    # which looks like a broken agent. Stop early with a clear message instead.
+    if not dash and any("https://LEADERBOARD" in r.get("brief_url", "") for r in reqs):
+        print("DASHBOARD_URL is not set: export DASHBOARD_URL=<leaderboard URL> first")
+        return 2
     # Serve local PDFs only for synthetic sets run in-process. The deployed runtime cannot
     # reach our localhost, so no server for --remote.
     srv = serve(folder, a.port) if synthetic and not a.remote else None
