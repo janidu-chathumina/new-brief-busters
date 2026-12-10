@@ -380,3 +380,15 @@ def test_follow_on_stops_at_a_sentence_about_the_next_case(tiny_db):
     a, b = find_uses(doc_of(t), tiny_db)[:2]
     assert a.context.rstrip().endswith("The court there stressed certainty.")
     assert b.context.startswith("The court in Corrigan disagreed. It held oral notice is enough.")
+
+
+def test_quote_in_the_second_parenthetical_is_this_citations(tiny_db):
+    """Practice briefs 1 and 3: "..., 220 (Dun. 2001) (“quoted words”)". The first
+    parenthetical is the court and year; the quote is in the next one and belongs to this
+    citation (missing it, the judge was told "no quote" and answered CANNOT_VERIFY)."""
+    from brief_auditor.citations import find_uses
+    t = ("Shielding an employer is not a legitimate interest. See, e.g., Harlow v. Benning, "
+         "412 Dun. Rep. 3d 218, 220 (Dun. Ct. App. 2001) (“Protection against ordinary competition is "
+         "a legitimate interest”).")
+    u = find_uses(doc_of(t), tiny_db)[0]
+    assert u.quote == "Protection against ordinary competition is a legitimate interest"

@@ -113,11 +113,12 @@ def build_cite_regex(reporters) -> re.Pattern:
     # needs capital letters, so normal words are not taken for reporters.
     rep = f"(?i:{alt})|{config.GENERIC_REPORTER}" if alt else config.GENERIC_REPORTER
     # Matches "412 Dun. Rep. 3d 218": volume (1-4 digits), spaces/newlines, reporter,
-    # spaces/newlines, first page (1-5 digits).
+    # spaces/newlines, first page (1-7 digits: public-domain citations such as
+    # "2014 IL App (1st) 110585" have 6).
     # (?<![\w.§]) : the volume must not follow a letter, digit, dot or "§". This skips
     #               "1.5", "A12" and statute sections like "§12".
     # (?![\d\w])  : the page must not run on into more digits or letters.
-    return re.compile(rf"(?<![\w.§])(\d{{1,4}})\s+({rep})\s+(\d{{1,5}})(?![\d\w])")
+    return re.compile(rf"(?<![\w.§])(\d{{1,4}})\s+({rep})\s+(\d{{1,7}})(?![\d\w])")
 
 
 # ------------------------------------------------------------------ the database
@@ -167,6 +168,7 @@ class CaseDB:
         self._pages: dict[str, list[tuple[int, int]]] = {}
         self._sent: dict[str, Sentences] = {}
         self._norm: dict[str, tuple[str, list[int]]] = {}
+        self._opinions: dict[str, list[tuple[int, int, str]]] = {}
         # Built once here, so every request only filters it by its own as_of date.
         # The overruled index: {overruled case_id: [edge, ...]}, every list sorted by date.
         # overrule_map is the same object (kept for older callers).
@@ -298,16 +300,54 @@ class CaseDB:
                 return off, end
         return None
 
-    def dissent_start(self, rec: dict) -> int | None:
-        """Return the offset where the first dissent starts, or None if there is none.
+    def opinion_spans(self, rec: dict) -> list[tuple[int, int, str]]:
+        """(start, end, kind) of each separate opinion in the ruling; kind is "dissent" or
+        "concurrence". Cached per ruling.
 
-        Uses config.DISSENT_RE (headings like "JUSTICE SMITH, dissenting"). Everything
-        after this offset is treated as dissent. Why: a quote from a dissent is not
-        what the court held, so citing it as the holding is MISREPRESENTED_HOLDING.
+        A separate opinion runs from its heading (config.DISSENT_RE / CONCUR_RE) to the next
+        heading of any kind, a majority heading included (config.MAJORITY_RE: "OPINION",
+        "PER CURIAM", "X delivered the opinion of the Court"). Text outside every span is
+        the court's opinion.
+        Why spans and not "everything after the first dissent": some records hold the
+        ruling twice (a reporter copy, then the slip opinion), or put a separate opinion
+        first (880 A.2d 536 starts with a concurrence; the majority comes after it). The
+        old rule marked those majority opinions as dissent.
         """
+        cid = rec.get("case_id")
+        if cid in self._opinions:
+            return self._opinions[cid]
         text = rec.get("text") or ""
-        m = config.DISSENT_RE.search(text)
-        return m.start() if m else None
+        marks = sorted([(m.start(), "dissent") for m in config.DISSENT_RE.finditer(text)]
+                       + [(m.start(), "concurrence") for m in config.CONCUR_RE.finditer(text)]
+                       + [(m.start(), "majority") for m in config.MAJORITY_RE.finditer(text)])
+        out = []
+        for i, (s, kind) in enumerate(marks):
+            if kind == "majority":
+                continue
+            end = next((o for o, _ in marks[i + 1:] if o > s), len(text))
+            out.append((s, end, kind))
+        if cid is not None:
+            self._opinions[cid] = out
+        return out
+
+    def opinion_kind(self, rec: dict, pos: int) -> str:
+        """"dissent", "concurrence" or "majority": which opinion the text at pos is in.
+
+        Why: a quote from a dissent or a concurrence is not what the court held
+        (checks.py: IN_DISSENT, IN_CONCURRENCE; judge.py marks such passages).
+        """
+        for s, e, kind in self.opinion_spans(rec):
+            if s <= pos < e:
+                return kind
+        return "majority"
+
+    def dissent_start(self, rec: dict) -> int | None:
+        """Offset of the first dissent heading, or None if there is none."""
+        return next((s for s, _, k in self.opinion_spans(rec) if k == "dissent"), None)
+
+    def concurrence_spans(self, rec: dict) -> list[tuple[int, int]]:
+        """(start, end) of each concurring opinion (see opinion_spans)."""
+        return [(s, e) for s, e, k in self.opinion_spans(rec) if k == "concurrence"]
 
     def sentences(self, rec: dict) -> Sentences:
         """Return the sentence splitter for a ruling (cached per ruling).
@@ -422,14 +462,6 @@ def _marker_chain(first: int | None, candidates: list[tuple[int, int]],
         end = best[end][2]
     chain.reverse()
     return chain
-
-
-def _first_party(name: str) -> str:
-    """Return the first party of a case name: 'Smith, Inc. v. Jones' -> 'Smith'.
-
-    Small helper; not used by the code in this file at the moment.
-    """
-    return name.split(" v. ")[0].split(",")[0].strip()
 
 
 def build_overrule_map(db: CaseDB) -> dict[str, list[dict]]:
@@ -582,16 +614,6 @@ def _short_names(db: CaseDB):
     if not unique:
         return None
     return re.compile(r"\b(?:" + "|".join(re.escape(w) for w in sorted(unique)) + r")\b"), unique
-
-
-def _only_a_request(sent: str) -> bool:
-    """Return True if every overrule word in the sentence sits inside a request or argument.
-
-    Why: "Lund asks us to overrule X, but we do not reach it" is not an overruling, while
-    "The State asks us to overrule X, and we agree: X is overruled" is. We blank out the
-    request spans (config.OVERRULE_REQUEST_RE) and see whether a cue is left.
-    """
-    return _find_cue(_blank_requests(sent)) is None
 
 
 def _request_granted(low: str, spans: list[tuple[int, int]], i: int) -> bool:

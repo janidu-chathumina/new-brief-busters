@@ -75,7 +75,11 @@ def _is_non_case(reporter: str, text: str, start: int, known: set[str] | None = 
     Each skip is logged at DEBUG. A known reporter is never skipped by these rules.
     """
     low = reporter.lower()
-    if any(m in low for m in _NON_CASE):
+    # A reporter that is in the case database is a court reporter even when it contains a
+    # marker: "N.J.L." (New Jersey Law Reports) holds "J.L.", "La. Ann." (Louisiana Annual)
+    # holds "Ann.". Without this those real rulings were skipped and their items missed.
+    in_db = known is not None and norm_reporter(reporter) in known
+    if not in_db and any(m in low for m in _NON_CASE):
         return True
     # A statute / Restatement name printed directly before the number ("Dun. Code Ann. 12
     # Dun. 5", "Restatement (Second) of Contracts 12 Dun. 3"): the number is a title or
@@ -381,11 +385,18 @@ def _quote_near(text: str, start: int, end: int, floor: int, floor_after: int | 
     after = text[end:end + 700]
     # Up to 40 characters of non-parenthesis text (court and year, a comma), then one
     # parenthetical of up to 600 characters: ", (Dun. 2001) (holding that “...”)".
+    # The first parenthetical is often only the court and year, and the quote sits in the
+    # next one: ", 540 (Dun. Ct. App. 2013) (“Protection against ...”)". So look at up to
+    # two parentheticals in a row. Missing it, the judge was told "no quote" and answered
+    # CANNOT_VERIFY on a plain MISQUOTE (practice briefs 1 and 3).
     m = re.match(r"[^()]{0,40}\(([^()]{0,600})\)", after)
-    if m:
+    for _ in range(2):
+        if not m:
+            break
         q = _QUOTE_RE.search(m.group(1))
         if q:
             return re.sub(r"\s+", " ", q.group(1)).strip()
+        m = re.compile(r"\s*\(([^()]{0,600})\)").match(after, m.end())
     return None
 
 
@@ -501,6 +512,11 @@ def find_uses(doc: BriefDoc, db: CaseDB) -> list[CitationUse]:
         if re.search(r"[A-Za-z]-$", text[max(0, m.start() - 2):m.start()]):
             _log.debug("skip %r at %d: E15 volume is the tail of a WORD-123 token", rep_clean, m.start())
             continue
+        # E2: a page of 6+ digits is not a citation shape, except in a public-domain
+        # citation whose "volume" is a year ("2014 IL App (1st) 110585").
+        if len(page) > 5 and not 1800 <= int(vol) <= 2100:
+            _log.debug("skip %r at %d: E2 page of %d digits", rep_clean, m.start(), len(page))
+            continue
         if _is_non_case(rep_clean, text, m.start(), known, int(vol)):
             continue
         start, end, volume, first = m.start(), m.end(), int(vol), int(page)
@@ -510,8 +526,14 @@ def find_uses(doc: BriefDoc, db: CaseDB) -> list[CitationUse]:
             if fixed:
                 volume, first, start, end = fixed
         pins, after_pins = _pins(text, end)
-        # int() drops leading zeros so the key looks like a normal citation.
+        # int() drops leading zeros so the key looks like a normal citation, except when
+        # the database prints the zero ("2021 NY Slip Op 03511"): the key is as printed.
         key = f"{volume} {rep_clean} {first}"
+        printed = f"{volume} {rep_clean} {m.group(3)}"
+        if m.group(3).startswith("0") and first == int(m.group(3)):
+            rec0 = db.lookup(volume, rep_clean, first)
+            if rec0 and printed in rec0.get("citations", []):
+                key = printed
         # What the brief says about this case: never the previous citation or its quote.
         lo = max(prev_end, prev_quote_end, start - 600)
         cs, ce = _context_span(text, start, after_pins, lo)

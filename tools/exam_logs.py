@@ -72,7 +72,11 @@ def fetch(region: str, hours: float, group: str | None) -> list[dict]:
                     continue
                 seen.add(e["eventId"])
                 obj = parse(e["message"])
-                if obj:
+                # The runtime prints each line twice (two log handlers): keep one per
+                # (event, request_id).
+                k = (obj or {}).get("event"), (obj or {}).get("request_id")
+                if obj and k not in seen:
+                    seen.add(k)
                     out.append({"ts": e["timestamp"], "log_group": g, **obj})
     return sorted(out, key=lambda x: x["ts"])
 

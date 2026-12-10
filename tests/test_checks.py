@@ -422,3 +422,44 @@ def test_ellipsis_that_drops_a_limit_is_found():
     assert drops_qualifier("as the trial court found") is None              # middle: an aside
     assert drops_qualifier("end cut: for that breach") is None
     assert drops_qualifier("was not") == "not"                                # middle negation
+
+
+def _concur_db():
+    """A one-ruling database: a leading concurrence, the majority, then a concurrence."""
+    from brief_auditor.casedb import CaseDB
+    text = ("*218 Justice Roe, concurring in part.\nI would require written notice in every lease.\n"
+            "OPINION\nWe hold that oral notice is enough to end a monthly tenancy.\n"
+            "Justice Doe, concurring.\nA landlord must always give thirty days of notice.\n")
+    return CaseDB([{"case_id": "c", "case_name": "Harlow v. Benning", "citations": ["412 Dun. Rep. 3d 218"],
+                    "court": "Supreme Court of Dunmore", "date_filed": "2019-03-11",
+                    "text_status": "available", "text": text}])
+
+
+def test_concurrence_quoted_as_holding():
+    """A quote from a concurrence, given as the court's rule, is a hard error.
+
+    A concurrence is one judge's view; "the court held" + its words misstates the case.
+    """
+    db = _concur_db()
+    it = item(db, "The court held that “A landlord must always give thirty days of notice.” "
+                  "Harlow v. Benning, 412 Dun. Rep. 3d 218, 218.")
+    f = run_checks(it, db, "2020-01-01")
+    assert "IN_CONCURRENCE" in codes(f)
+
+
+def test_concurrence_named_in_the_brief_is_fine():
+    """The brief says the words are a concurrence ("(Doe, J., concurring)"): no finding."""
+    db = _concur_db()
+    it = item(db, "As one justice wrote, “A landlord must always give thirty days of notice.” "
+                  "Harlow v. Benning, 412 Dun. Rep. 3d 218, 218 (Doe, J., concurring).")
+    f = run_checks(it, db, "2020-01-01")
+    assert "IN_CONCURRENCE" not in codes(f) and "IN_DISSENT" not in codes(f)
+
+
+def test_majority_after_a_leading_concurrence_is_the_holding():
+    """The majority comes after a concurrence heading: its words are the holding (no flag)."""
+    db = _concur_db()
+    it = item(db, "The court held that “oral notice is enough to end a monthly tenancy.” "
+                  "Harlow v. Benning, 412 Dun. Rep. 3d 218, 218.")
+    f = run_checks(it, db, "2020-01-01")
+    assert "IN_CONCURRENCE" not in codes(f) and "IN_DISSENT" not in codes(f)

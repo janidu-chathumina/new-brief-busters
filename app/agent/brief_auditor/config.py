@@ -101,11 +101,16 @@ JUDGE_MAX_WORKERS = 8
 JUDGE_MAX_TOKENS = int(os.environ.get("JUDGE_MAX_TOKENS", "1200"))
 # Tries per judge call. Retries wait a bit longer each time (Bedrock throttling, trap 14).
 JUDGE_RETRIES = 3
-PROMPT_MAX_BYTES = 12_000      # Strands logs each turn; > 25 KB breaks the evaluator's trace
+PROMPT_MAX_BYTES = 16_000      # Strands logs each turn; > 25 KB breaks the evaluator's trace
 # Size of one piece of ruling text sent to the judge. Short pieces keep cost down and keep
 # the prompt under PROMPT_MAX_BYTES, while still holding a full paragraph.
 PASSAGE_CHARS = 1_200
-MAX_PASSAGES = 3               # at most 3 pieces of the ruling per judge call (same reason)
+MAX_PASSAGES = 5               # at most 5 pieces of a long ruling per judge call (same reason)
+OVERLAP_PASSAGES = 3           # of them, paragraphs that share the most words with the brief
+# A ruling up to this long is shown whole (all Dunmore rulings are under 2,700 chars). The
+# exam's CANNOT_VERIFY answers on short rulings came from the model not seeing the part
+# that supports the brief.
+FULL_RULING_CHARS = 6_000
 
 # ---------------------------------------------------------------- case database
 CASES_PATH = os.environ.get("CASES_PATH", "")  # empty -> app/agent/data/cases.jsonl
@@ -132,10 +137,26 @@ DISSENT_RE = re.compile(
     r"|^[ \t]*(?:\*\d+\s+)?DISSENT(?:ING OPINION)?\b",
     re.MULTILINE,
 )
-# Matches the start of a concurrence, e.g. "Justice Smith, with whom ..., concurring"
-# (the word "concurring" within 40 chars of the judge's name).
+# Matches the start of a concurrence, e.g. "Justice Smith, with whom ..., concurring":
+# "concurring" right after the name (or its "with whom ... joins" clause), so a caption line
+# such as "Justice Eakin joins this concurring and dissenting opinion" is not a heading.
+# Also "Smith, J., concurring" and a "CONCURRING OPINION" heading. A concurrence is one
+# judge's view, not the court's holding (checks.py: IN_CONCURRENCE).
 CONCUR_RE = re.compile(
-    r"^[ \t]*(?:\*\d+\s+)?(?:(?:CHIEF\s+)?JUSTICE|Justice|JUDGE|Judge)\s+[A-Z][A-Za-z'\-]+.{0,40}?concurring\b",
+    r"^[ \t]*(?:\*\d+\s+)?(?:(?:CHIEF\s+)?JUSTICE|Justice|JUDGE|Judge)\s+[A-Z][A-Za-z'\-]+"
+    r"(?:\s*,\s*with\s+whom\s+.{0,80}?)?\s*,?\s+concurring\b"
+    r"|^[ \t]*(?:\*\d+\s+)?[A-Z][A-Za-z'\-]+\s*,\s*(?:C\.\s*)?J\.\s*,\s*concurring\b"
+    r"|^[ \t]*(?:\*\d+\s+)?CONCURR(?:ING OPINION|ENCE)\b",
+    re.MULTILINE,
+)
+# Matches the start of the court's own opinion: a heading line "OPINION", "OPINION OF THE
+# COURT", "MAJORITY OPINION" or "PER CURIAM", a slip-opinion page header "Opinion of the
+# Court", or "Justice X delivered the opinion of the Court" / "announced the judgment of
+# the Court". It ends a dissent or concurrence span (casedb.opinion_spans), so the majority
+# after a separate opinion is not marked as dissent.
+MAJORITY_RE = re.compile(
+    r"^[ \t]*(?:\*\d+\s+)?(?:OPINION(?:\s+OF\s+THE\s+COURT)?|MAJORITY\s+OPINION|PER\s+CURIAM|Opinion of the Court)\.?[ \t]*$"
+    r"|\b(?:delivered|announced)\s+the\s+(?:opinion|judgment)\s+of\s+the\s+Court\b",
     re.MULTILINE,
 )
 
@@ -385,6 +406,9 @@ OCR_EXTRA_WORDS = 15
 OCR_STRIP_AREA = 0.006
 OCR_STRIP_WIDTH = 0.30
 OCR_MAX_IMAGES_PER_PAGE = 3    # images OCR'd per text page, largest first (logos are small)
+# Largest image sent to OCR. The vision model refuses images over 3.75 MB; a bigger page
+# image is sent as JPEG, at a lower DPI if needed (extract._render).
+OCR_MAX_IMAGE_BYTES = 3_500_000
 OCR_DPI = 200                  # render quality for OCR: sharp enough to read, small to send
 OCR_MAX_WORKERS = 4            # pages OCR'd at the same time (speed vs. Textract limits)
 HIDDEN_MIN_FONT = 3.0          # pt

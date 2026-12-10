@@ -449,9 +449,14 @@ def run_checks(item: CitationItem, db: CaseDB, as_of: str) -> list[Finding]:
             if qspan is None or code == "QUOTE_EXACT":
                 qspan = span
                 _page_findings(out, db, rec, u, span)
-            ds = db.dissent_start(rec)
-            if ds is not None and span[0] >= ds:
+            kind = db.opinion_kind(rec, span[0])
+            if kind == "dissent":
                 out.append(Finding("IN_DISSENT", "the quoted words are in a dissent, not the court's opinion", span=span))
+            # In a concurrence: one judge's view. Fine when the brief says so
+            # ("(Smith, J., concurring)"); otherwise it is quoted as the holding.
+            elif kind == "concurrence" and not re.search(r"concurr", u.context, re.I):
+                out.append(Finding("IN_CONCURRENCE", "the quoted words are in a concurring opinion (one "
+                                   "judge's view), not the court's opinion, and the brief does not say so", span=span))
     # every use counts: a repeat citation without a quote still has its pin checked
     seen_pins = set()
     for u in item.uses:
@@ -551,6 +556,21 @@ def _pin_range(out: list[Finding], db: CaseDB, rec: dict, use: CitationUse) -> N
 def codes(findings: list[Finding]) -> set[str]:
     """Return the set of finding codes, for quick "is this code present" tests."""
     return {f.code for f in findings}
+
+
+def proven_misquote(findings: list[Finding]) -> bool:
+    """True when code proves the quote's own words were changed: a key word flipped
+    (a dropped "not", "unless" made "even if") in a passage that surely is the one quoted
+    (QUOTE_ALTERED score >= 0.8).
+
+    Why: that is a MISQUOTE by definition, whatever the brief's own sentence says. The
+    model often reads the brief's sentence, finds it right and answers VERIFIED or
+    CANNOT_VERIFY; then the proven flag was lost (practice 401/540, 416/140: the brief's
+    sentence says "not a legitimate interest", the parenthetical quote drops the "not").
+    On the practice, golden and synthetic sets this fires on 12 items, all MISQUOTE.
+    """
+    return ("QUOTE_KEYWORD_CHANGE" in codes(findings)
+            and any(f.code == "QUOTE_ALTERED" and (f.score or 0) >= 0.8 for f in findings))
 
 
 def code_verdict(findings: list[Finding]) -> tuple[str, str | None, float]:

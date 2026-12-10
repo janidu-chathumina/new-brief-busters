@@ -21,7 +21,7 @@ import re
 
 from . import config
 from .casedb import CaseDB
-from .checks import code_verdict, codes
+from .checks import code_verdict, codes, proven_misquote
 from .datatypes import BriefDoc, CitationItem, Finding, Judgement
 from . import security as sec_mod
 from .textnorm import norm_gate
@@ -30,7 +30,7 @@ from .textnorm import norm_gate
 # (Each one is a proven problem, so "all good" cannot be right.)
 HARD_ERRORS = {"NAME_MISMATCH", "PAGE_MISMATCH", "PIN_OUT_OF_RANGE", "QUOTE_KEYWORD_CHANGE",
                "OVERRULE_CANDIDATE", "IN_DISSENT", "QUOTE_NOT_FOUND", "SUPPORT_OFF_PIN",
-               "ELLIPSIS_DROPS_LIMIT"}
+               "ELLIPSIS_DROPS_LIMIT", "IN_CONCURRENCE"}
 # A model FLAGGED of these types is not trusted when code proved the opposite fact.
 # Example: the model says MISQUOTE, but code found the quote word for word (QUOTE_EXACT).
 CONTRADICTED_BY = {"MISQUOTE": {"QUOTE_EXACT"}, "WRONG_PAGE": {"PAGE_OK"},
@@ -68,6 +68,8 @@ def decide(item: CitationItem, f: list[Finding], j: Judgement | None) -> tuple[s
        Rules 1 and 2 also read the item itself, so a lost finding cannot change them.
     3. No judgement -> use the code-only verdict, but never VERIFIED (code cannot check
        the holding): that becomes CANNOT_VERIFY, confidence at most 0.5.
+    3b. Code proved the quoted words were changed (checks.proven_misquote) and the model
+       did not flag: FLAGGED MISQUOTE (a changed quote is a MISQUOTE by definition).
     4. Model VERIFIED: keep it only if confidence >= VERIFY_MIN_CONF (0.70) and code found
        no hard error and no CHECK_ERROR (crashed checks = no proof). Otherwise CANNOT_VERIFY.
     5. Model FLAGGED: keep it only if the error type is valid, confidence >=
@@ -91,6 +93,10 @@ def decide(item: CitationItem, f: list[Finding], j: Judgement | None) -> tuple[s
         return ("CANNOT_VERIFY", None, min(cv[2], 0.5)) if cv[0] == "VERIFIED" else cv
     # Clamp confidence to 0..1 in case the model returns a value out of range.
     v, et, conf = j.verdict, j.error_type, max(0.0, min(1.0, j.confidence))
+    # Code proved the quoted words were changed (a key word flipped): MISQUOTE, even if
+    # the model judged only the brief's own sentence and said VERIFIED or CANNOT_VERIFY.
+    if v != "FLAGGED" and proven_misquote(f):
+        return "FLAGGED", "MISQUOTE", 0.85
     if v == "VERIFIED":
         # VERIFIED needs high confidence AND no proven problem; else abstain (score 0, not -1).
         # CHECK_ERROR: the code checks crashed, so there is no positive proof.
@@ -200,10 +206,9 @@ def pick_evidence(verdict: str, et: str | None, item: CitationItem, f: list[Find
         for x in f:
             if x.code == code and x.span and x.record_id is None:
                 return _sentence(db, rec, x.span)
-    # the court's own holding sentence (before any dissent)
-    ds = db.dissent_start(rec)
+    # the court's own holding sentence (not in a dissent or a concurrence)
     for m in re.finditer(r"\b(?:we|We) (?:hold|conclude)\b", text):
-        if ds is None or m.start() < ds:
+        if db.opinion_kind(rec, m.start()) == "majority":
             return _sentence(db, rec, (m.start(), m.end()))
     use = item.uses[0]
     if use.pins:

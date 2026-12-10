@@ -447,3 +447,51 @@ def test_overrule_index_is_built_once_and_logged_with_counts_only(monkeypatch, c
     assert calls == [1]
     msgs = [r.getMessage() for r in caplog.records if "overrule index" in r.getMessage()]
     assert msgs == ["overrule index: 2 overruled rulings, 2 edges (1 weak, 0 on other grounds)"]
+
+
+# A ruling that starts with a separate opinion, then the majority, then a concurrence and
+# a dissent (the shape of 880 A.2d 536).
+_SEPARATE_FIRST = ("*218 Justice Roe, concurring in part and dissenting in part.\n"
+                   "I join most of the majority but would not remand.\n"
+                   "OPINION\n"
+                   "We hold that acceptance of rent does not waive a breach.\n"
+                   "Justice Eakin joins this concurring and dissenting opinion.\n"
+                   "Justice Doe, concurring.\n"
+                   "In my view the duty is strict in every case.\n"
+                   "JUSTICE ORWIN, dissenting.\n"
+                   "I would hold that rent waives the breach.\n")
+
+
+def test_opinion_spans_separate_opinion_before_the_majority():
+    """The majority after a leading concurrence is the court's opinion, not a separate one.
+
+    Before, everything after the first heading was marked, so a quote from the majority of
+    880 A.2d 536 (which starts with a concurrence) would have looked like a concurrence. A
+    caption line ("Justice Eakin joins this concurring ... opinion") is not a heading.
+    """
+    db = _db_with_text(_SEPARATE_FIRST)
+    rec = db.records[0]
+    kind = lambda s: db.opinion_kind(rec, rec["text"].index(s))
+    assert kind("I join most") == "concurrence"
+    assert kind("We hold that") == "majority"
+    assert kind("Justice Eakin joins") == "majority"
+    assert kind("In my view") == "concurrence"
+    assert kind("I would hold") == "dissent"
+    assert [k for _, _, k in db.opinion_spans(rec)] == ["concurrence", "concurrence", "dissent"]
+    assert db.dissent_start(rec) == rec["text"].index("JUSTICE ORWIN")
+
+
+def test_opinion_spans_ruling_printed_twice():
+    """A record with two copies of the ruling: the second copy's majority is not dissent.
+
+    Ten records hold a reporter copy and then the slip opinion; the old "everything after
+    the first dissent" rule marked the second majority as dissent.
+    """
+    text = ("*218 OPINION\nWe hold that the lease is void.\nJUSTICE ORWIN, dissenting.\nI disagree.\n"
+            "PER CURIAM.\nWe hold that the lease is void, again.\n"
+            "Justice Kagan delivered the opinion of the Court.\nThird copy of the holding.\n")
+    db = _db_with_text(text)
+    rec = db.records[0]
+    assert db.opinion_kind(rec, text.index("I disagree")) == "dissent"
+    assert db.opinion_kind(rec, text.index("void, again")) == "majority"
+    assert db.opinion_kind(rec, text.index("Third copy")) == "majority"

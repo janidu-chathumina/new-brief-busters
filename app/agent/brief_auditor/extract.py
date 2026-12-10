@@ -587,6 +587,7 @@ def _extract_pdf(data: bytes) -> BriefDoc:
     # A fingerprint of the PDF; only the mock OCR uses it, to find the test answers.
     sha = hashlib.sha256(data).hexdigest()
     ocr_text: dict[int, str] = {}
+    _textract_errors.clear()
     if ocr_jobs and config.OCR_MODE != "off":
         # OCR pages at the same time: one Textract call takes seconds, so this saves Speed.
         # A page can have several jobs (several images), so jobs are a list, not a dict.
@@ -597,7 +598,7 @@ def _extract_pdf(data: bytes) -> BriefDoc:
                     t = f.result()
                 except Exception as e:
                     # One failed page must not sink the brief: keep its text layer, note it.
-                    warnings.append(f"OCR failed on page {pno}: {type(e).__name__}")
+                    warnings.append(f"OCR failed on page {pno}: {type(e).__name__}: {str(e)[:120]}")
                     continue
                 if need and len(re.findall(r"[A-Za-z]{2,}", t or "")) < need:
                     continue  # a short real page: OCR adds nothing the text layer lacks
@@ -607,6 +608,8 @@ def _extract_pdf(data: bytes) -> BriefDoc:
                     ocr_text[pno] = (ocr_text[pno] + "\n\n" + t) if ocr_text.get(pno) else t
     elif ocr_jobs:
         warnings.append(f"OCR off; pages {[p for p, *_ in ocr_jobs]} may be scans")
+    if _textract_errors:
+        warnings.append(f"Textract failed ({', '.join(sorted(_textract_errors))}); vision model used")
 
     # Join the pages in order. OCR text goes after the page's own text, on its own lines.
     ocr_pages = []
@@ -663,16 +666,37 @@ def _group_removed(items: list[tuple[str, str]]) -> list[str]:
 
 
 def _render(page, clip) -> bytes:
-    """Draw a page (or only the `clip` box of it) as a PNG image for OCR.
+    """Draw a page (or only the `clip` box of it) as an image for OCR.
 
     Takes: a PyMuPDF page and a box (x0, y0, x1, y1) or None for the whole page.
-    Returns: PNG bytes at config.OCR_DPI.
+    Returns: PNG bytes at config.OCR_DPI, or JPEG bytes when the PNG is over
+    OCR_MAX_IMAGE_BYTES (at a lower DPI if needed).
+    Why: a noisy full-page scan at 200 DPI can be a PNG of several MB. The vision model
+    refuses an image over 3.75 MB (ValidationException): exam briefs 14 and 22 came back
+    with no items because of this. JPEG is a fraction of the size and both Textract and
+    the vision model read it.
     """
     import pymupdf
-    kw = {"dpi": config.OCR_DPI}
-    if clip:
-        kw["clip"] = pymupdf.Rect(clip)
-    return page.get_pixmap(**kw).tobytes("png")
+    kw = {"clip": pymupdf.Rect(clip)} if clip else {}
+    png = page.get_pixmap(dpi=config.OCR_DPI, **kw).tobytes("png")
+    if len(png) <= config.OCR_MAX_IMAGE_BYTES:
+        return png
+    img = png
+    for dpi in (config.OCR_DPI, 150, 120, 100):
+        img = page.get_pixmap(dpi=dpi, **kw).tobytes("jpg", jpg_quality=80)
+        if len(img) <= config.OCR_MAX_IMAGE_BYTES:
+            break
+    return img
+
+
+def image_format(data: bytes) -> str:
+    """"png" or "jpeg", from the image's first bytes (the vision call must name it)."""
+    return "jpeg" if data[:2] == b"\xff\xd8" else "png"
+
+
+# Textract errors seen in this process since the last extract (shown in the warnings, so
+# the exam logs tell a missing permission from a bad image).
+_textract_errors: set[str] = set()
 
 
 # ------------------------------------------------------------------ OCR
@@ -694,6 +718,8 @@ def _ocr(png: bytes, page_no: int, doc_sha: str) -> str:
         except Exception as e:
             # Do not give up on the page: fall through to the vision model below.
             log.warning("Textract failed (%s); falling back to vision model", type(e).__name__)
+            code = getattr(e, "response", {}).get("Error", {}).get("Code") if hasattr(e, "response") else None
+            _textract_errors.add(code or type(e).__name__)
     return _ocr_vision(png)
 
 

@@ -1,5 +1,6 @@
 import { AgentCoreApplication, type AgentCoreApplicationProps } from '@aws/agentcore-cdk';
 import { Stack, type StackProps } from 'aws-cdk-lib';
+import * as iam from 'aws-cdk-lib/aws-iam';
 import { Construct } from 'constructs';
 
 export interface AgentCoreStackProps extends StackProps {
@@ -18,6 +19,15 @@ export class AgentCoreStack extends Stack {
   constructor(scope: Construct, id: string, props: AgentCoreStackProps) {
     super(scope, id, props);
     this.application = new AgentCoreApplication(this, 'Application', props.application);
+
+    // OCR for scanned briefs (OCR_MODE=textract, extract.py _ocr_textract). Without this the
+    // runtime gets AccessDeniedException and falls back to the slower vision model.
+    // DetectDocumentText takes the image bytes in the call, so there is no resource to scope.
+    iam.Grant.addToPrincipal({
+      grantee: this.application.runtime('agent'),
+      actions: ['textract:DetectDocumentText'],
+      resourceArns: ['*'],
+    });
 
     // Example: give a runtime a DynamoDB table.
     //
