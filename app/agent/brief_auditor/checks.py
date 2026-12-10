@@ -289,12 +289,18 @@ def locate_quote(db: CaseDB, rec: dict, quote: str, pins: list[int] | None = Non
         return None
     ms = list(rx.finditer(norm))
     m = ms[0] if ms else None
+    picked = False
     if len(ms) > 1 and pins:
         for cand in ms:
             # Either end of the match on a pin page is enough (quote across a page break).
             if db.page_of(rec, idx[cand.start()]) in pins or db.page_of(rec, idx[cand.end() - 1]) in pins:
-                m = cand
+                m, picked = cand, True
                 break
+    if len(ms) > 1 and not picked:
+        # The same words more than once (a record that holds the ruling twice, or a dissent
+        # that repeats the majority): the court's own opinion wins, so the words are not
+        # reported as IN_DISSENT when the majority says them too.
+        m = next((c for c in ms if db.opinion_kind(rec, idx[c.start()]) == "majority"), m)
     if m:
         detail = ""
         if has_ellipsis:
@@ -599,7 +605,10 @@ def run_checks(item: CitationItem, db: CaseDB, as_of: str) -> list[Finding]:
                 qspan = span
                 _page_findings(out, db, rec, u, span)
             kind = db.opinion_kind(rec, span[0])
-            if kind == "dissent":
+            # A dissent the brief names as one ("(Brandeis, J., dissenting)", "the dissent
+            # observed") is quoted honestly, like a named concurrence below (exam brief 28:
+            # Olmstead "(dissenting opinion)").
+            if kind == "dissent" and not re.search(r"dissent", u.context, re.I):
                 out.append(Finding("IN_DISSENT", "the quoted words are in a dissent, not the court's opinion", span=span))
             # In a concurrence: one judge's view. Fine when the brief says so
             # ("(Smith, J., concurring)"); otherwise it is quoted as the holding.

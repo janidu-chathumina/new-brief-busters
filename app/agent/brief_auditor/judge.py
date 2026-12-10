@@ -131,7 +131,7 @@ def _passages(item: CitationItem, findings: list[Finding], db: CaseDB) -> list[t
     #    scored over fixed windows (_closest_windows); a short one keeps the paragraph scoring
     #    of the 16-pass exam run, so the Dunmore answers do not move.
     if len(text) > config.LONG_RULING_CHARS:
-        for rank, (s, e) in enumerate(_closest_windows(item, use, rec, text)):
+        for rank, (s, e) in enumerate(_closest_windows(item, use, rec, text, db)):
             label = "passage closest to the brief's statement" if rank == 0 else \
                 "another passage sharing words with the brief's statement"
             add(label, s, e)
@@ -216,7 +216,7 @@ def _stems(s: str) -> set[str]:
     return {w[:6] for w in re.findall(r"[a-z]{3,}", s.lower()) if w not in _STOP}
 
 
-def _closest_windows(item: CitationItem, use, rec: dict, text: str) -> list[tuple[int, int]]:
+def _closest_windows(item: CitationItem, use, rec: dict, text: str, db: CaseDB) -> list[tuple[int, int]]:
     """The (start, end) of up to OVERLAP_PASSAGES ruling passages closest to the brief's statement.
 
     How: the ruling is cut into windows of CLOSE_WINDOW_CHARS (half overlapping). Each window
@@ -248,7 +248,13 @@ def _closest_windows(item: CitationItem, use, rec: dict, text: str) -> list[tupl
     def idf(x: str) -> float:
         return math.log(1 + n / df[x])
 
-    scored = sorted(((3 * sum(idf(x) for x in ws & w_near) + sum(idf(x) for x in ws & w_far), i)
+    # A window in a dissent or concurrence counts less: the brief cites the court's holding,
+    # and with only dissent passages the model cannot check it (exam brief 28: Accardi got
+    # two passages from Justice Jackson's dissent and none from the majority).
+    def weight(i: int) -> float:
+        return 1.0 if db.opinion_kind(rec, i + size // 2) == "majority" else config.SEPARATE_OPINION_WEIGHT
+
+    scored = sorted((((3 * sum(idf(x) for x in ws & w_near) + sum(idf(x) for x in ws & w_far)) * weight(i), i)
                      for i, ws in wins), reverse=True)
     out: list[tuple[int, int]] = []
     seen: set[str] = set()

@@ -115,6 +115,7 @@ FULL_RULING_CHARS = 0
 # A ruling longer than this (the real federal ones; every Dunmore ruling is under 2,700) picks
 # its "closest" passages by fixed windows (judge._closest_windows), not by paragraphs.
 LONG_RULING_CHARS = 20_000
+SEPARATE_OPINION_WEIGHT = 0.6  # long rulings: a dissent/concurrence window's score is multiplied by this
 CLOSE_WINDOW_CHARS = 600       # window size for finding the ruling part closest to the brief
 
 # ---------------------------------------------------------------- case database
@@ -152,10 +153,26 @@ CHARS_PER_PAGE_MIN = 1_500
 #   3. a heading "DISSENT" or "DISSENTING OPINION"
 # Used so that a quote found after this point is known to be from the dissent
 # (MISREPRESENTED_HOLDING: the brief says the court held what only a dissent said).
+# Real (federal and state) records add more heading forms, often split over two lines:
+#   4. "MR. JUSTICE BRANDEIS, dissenting.", "Mr. Chief Justice Vinson,\ndissenting."
+#   5. "KING, Circuit Judge,\ndissenting:", "BENHAM, Justice, dissenting.", "White, C. J.,\ndissenting."
+#   6. "WATSON, Justice (dissenting).", "COPE, J. (dissenting)."
+#   7. "*540B JUSTICE POWELL, with whom THE CHIEF JUSTICE and JUSTICE REHNQUIST join, dissenting."
+#   8. "ROSS, Circuit Judge, concurring in part and dissenting in part." (not the holding either)
+# Without them 27 of 39 long records with a dissent had none found, so a quote from a
+# dissent was taken as the court's holding. Not a heading: a citation's "(Scalia, J.,
+# dissenting)" (never at a line start, and ")" follows), "joins in this dissenting opinion".
+_JUDGE_HEAD = (
+    r"(?:(?:MR\.|Mr\.)\s*)?(?:(?:CHIEF|Chief|THE\s+CHIEF)\s+)?(?:JUSTICE|Justice|JUDGE|Judge)\s+[A-Z][\w'’\-]+"
+    r"|[A-Z][\w'’\-]+\s*,\s*(?:(?:Chief|Senior|Presiding)\s+)?(?:(?:Circuit|District|Associate)\s+)?(?:Judge|Justice)"
+    r"|[A-Z][\w'’\-]+\s*,\s*(?:C\.\s*|P\.\s*)?J\."
+)
 DISSENT_RE = re.compile(
-    r"^[ \t]*(?:\*\d+\s+)?(?:(?:CHIEF\s+)?JUSTICE|(?:Chief\s+)?Justice|JUDGE|Judge)\s+[A-Z][A-Za-z'\-]+"
-    r"(?:\s*,\s*(?:C\.\s*)?J\.)?\s*,?\s+(?:with\s+whom\s+.{0,80}?\s+)?dissenting\b"
-    r"|^[ \t]*(?:\*\d+\s+)?[A-Z][A-Za-z'\-]+\s*,\s*(?:C\.\s*)?J\.\s*,\s*dissenting\b"
+    r"^[ \t\f]*(?:\*\d+[A-Z]?\s*)?(?:" + _JUDGE_HEAD + r")"
+    r"(?:\s*,?\s*(?:with\s+)?whom\s+[\s\S]{0,240}?\bjoins?\b)?"
+    r"\s*[,;]?\s*(?:\(\s*dissenting\s*\)"
+    r"|(?:concurring\s+in\s+part\s+and\s+)?dissenting\b(?!\s*(?:opinion\b|\))))"
+    r"|^[ \t]*(?:\*\d+\s+)?[A-Z][A-Za-z'\-]+\s*,\s*(?:C\.\s*)?J\.\s*,\s*dissenting\b(?!\s*\))"
     r"|^[ \t]*(?:\*\d+\s+)?DISSENT(?:ING OPINION)?\b",
     re.MULTILINE,
 )
