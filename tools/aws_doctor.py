@@ -11,7 +11,8 @@ What it checks, one line each (OK / WARN / FAIL):
 3. a live tools/call through the Gateway (with this terminal's credentials) returns a
    case_id for a known citation;
 4. the runtime is READY, has the Gateway URL env var and the scored tag;
-5. the runtime role may call the Gateway and Textract (IAM policy simulation, if allowed);
+5. the runtime role may call the Gateway and Textract (IAM simulation; if refused, the
+   role's own policies, then the deployed CloudFormation template);
 6. log/trace delivery is set up for the Gateway and the runtime (Participant guide 3.4).
 Why: the pipeline falls back to the local index when the Gateway fails, so a broken
 Gateway costs no brief but silently drops the Architecture score. This finds such a fault.
@@ -52,6 +53,87 @@ def find_runtime(ctl, name: str) -> dict | None:
     exact = [r for r in found if r["agentRuntimeName"].lower() == name.lower()]
     r = (exact or found)[0]
     return ctl.get_agent_runtime(agentRuntimeId=r["agentRuntimeId"])
+
+
+def _err(e: Exception) -> str:
+    """The AWS error code of a ClientError (e.g. AccessDenied), else the class name."""
+    return getattr(e, "response", {}).get("Error", {}).get("Code") or type(e).__name__
+
+
+def _role_actions(iam, role_name: str) -> set[str] | None:
+    """Every action named in the role's inline and attached policies (None if not readable)."""
+    try:
+        docs = [iam.get_role_policy(RoleName=role_name, PolicyName=n)["PolicyDocument"]
+                for p in iam.get_paginator("list_role_policies").paginate(RoleName=role_name)
+                for n in p["PolicyNames"]]
+        for p in iam.get_paginator("list_attached_role_policies").paginate(RoleName=role_name):
+            for ap in p["AttachedPolicies"]:
+                ver = iam.get_policy(PolicyArn=ap["PolicyArn"])["Policy"]["DefaultVersionId"]
+                docs.append(iam.get_policy_version(PolicyArn=ap["PolicyArn"], VersionId=ver)["PolicyVersion"]["Document"])
+    except Exception:
+        return None
+    acts = set()
+    for d in docs:
+        sts = d.get("Statement", [])
+        for st in sts if isinstance(sts, list) else [sts]:
+            if st.get("Effect") == "Allow":
+                a = st.get("Action", [])
+                acts.update([a] if isinstance(a, str) else a)
+    return acts
+
+
+def _stack_has(region: str, needle: str) -> bool | None:
+    """Does a deployed AgentCore CloudFormation stack template contain `needle`? None if unreadable."""
+    try:
+        cfn = boto3.client("cloudformation", region_name=region)
+        names = [st["StackName"] for p in cfn.get_paginator("list_stacks").paginate(
+                     StackStatusFilter=["CREATE_COMPLETE", "UPDATE_COMPLETE", "UPDATE_ROLLBACK_COMPLETE"])
+                 for st in p["StackSummaries"] if st["StackName"].startswith("AgentCore-")]
+        if not names:
+            return None
+        return any(needle in json.dumps(cfn.get_template(StackName=n)["TemplateBody"]) for n in names)
+    except Exception:
+        return None
+
+
+def check_role(role_arn: str, gateway_arn: str | None, region: str) -> None:
+    """Say whether the runtime role may call the Gateway and Textract.
+
+    Tries three ways, as the participant policy may refuse some of them:
+    1. IAM policy simulation (exact answer);
+    2. read the role's own policies and look for the actions;
+    3. look for the action in the deployed AgentCore CloudFormation template (shows the
+       grant is deployed, e.g. textract from agentcore/cdk/lib/cdk-stack.ts).
+    About 30% of exam briefs are scans (hint 1): without Textract the slower vision model reads them.
+    """
+    iam = boto3.client("iam")
+    wanted = [("bedrock-agentcore:InvokeGateway", gateway_arn), ("textract:DetectDocumentText", None)]
+    try:
+        for action, res in wanted:
+            if action.endswith("InvokeGateway") and not res:
+                continue
+            r = iam.simulate_principal_policy(PolicySourceArn=role_arn, ActionNames=[action],
+                                              **({"ResourceArns": [res]} if res else {}))
+            dec = r["EvaluationResults"][0]["EvalDecision"]
+            say("OK" if dec == "allowed" else ("FAIL" if res else "WARN"), f"runtime role {action}: {dec} (simulated)")
+        return
+    except Exception as e:
+        sim_err = _err(e)
+    acts = _role_actions(iam, role_arn.rsplit("/", 1)[-1])
+    for action, _ in wanted:
+        svc = action.split(":")[0]
+        if acts is not None and (action in acts or f"{svc}:*" in acts or "*" in acts):
+            say("OK", f"runtime role {action}: in the role's policies")
+            continue
+        in_stack = _stack_has(region, action)
+        if in_stack:
+            say("OK", f"runtime role {action}: granted in the deployed CloudFormation template")
+        elif acts is not None or in_stack is False:
+            # The Gateway grant may come from a wildcard or another path the template does not spell out.
+            say("WARN", f"runtime role {action}: not found in the role's policies or the stack"
+                + (" (OCR falls back to the vision model)" if svc == "textract" else ""))
+        else:
+            say("WARN", f"runtime role {action}: cannot check (simulation {sim_err}; role and stack not readable)")
 
 
 def main() -> int:
@@ -138,22 +220,8 @@ def main() -> int:
         except Exception as e:
             say("WARN", f"could not read runtime tags: {type(e).__name__}")
 
-        # 5. May the runtime role call the Gateway?
-        try:
-            iam = boto3.client("iam")
-            r = iam.simulate_principal_policy(PolicySourceArn=rt["roleArn"], ActionNames=["bedrock-agentcore:InvokeGateway"],
-                                              ResourceArns=[gw["gatewayArn"]])
-            dec = r["EvaluationResults"][0]["EvalDecision"]
-            bad += dec != "allowed"
-            say("OK" if dec == "allowed" else "FAIL", f"runtime role InvokeGateway on this gateway: {dec}")
-            # OCR: about 30% of exam briefs are scans or hold citations in images (hint 1).
-            # Without Textract the slower vision model reads them.
-            r = iam.simulate_principal_policy(PolicySourceArn=rt["roleArn"], ActionNames=["textract:DetectDocumentText"])
-            dec = r["EvaluationResults"][0]["EvalDecision"]
-            say("OK" if dec == "allowed" else "WARN", f"runtime role textract:DetectDocumentText: {dec}"
-                + ("" if dec == "allowed" else " (OCR falls back to the vision model)"))
-        except Exception as e:
-            say("WARN", f"could not simulate the runtime role policy ({type(e).__name__}); check it by hand")
+        # 5. May the runtime role call the Gateway and Textract?
+        check_role(rt["roleArn"], gw["gatewayArn"] if gw else None, a.region)
 
     # 6. Log and trace delivery (Participant guide 3.4)
     try:

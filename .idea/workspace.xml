@@ -4,7 +4,9 @@
     <option name="autoReloadType" value="SELECTIVE" />
   </component>
   <component name="ChangeListManager">
-    <list default="true" id="a3cfc27d-6b48-4354-b692-04eaef3f5f32" name="Changes" comment="" />
+    <list default="true" id="a3cfc27d-6b48-4354-b692-04eaef3f5f32" name="Changes" comment="">
+      <change beforePath="$PROJECT_DIR$/agentcore/cdk/lib/cdk-stack.ts" beforeDir="false" afterPath="$PROJECT_DIR$/agentcore/cdk/lib/cdk-stack.ts" afterDir="false" />
+    </list>
     <option name="SHOW_DIALOG" value="false" />
     <option name="HIGHLIGHT_CONFLICTS" value="true" />
     <option name="HIGHLIGHT_NON_ACTIVE_CHANGELIST" value="false" />
