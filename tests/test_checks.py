@@ -623,3 +623,28 @@ def test_ruling_brackets_left_out_by_the_brief_is_exact():
     rec = db.lookup_cite("456 U.S. 512")
     q = "if we are to give Title IX the scope that its origins dictate, we must accord it a sweep as broad as its language"
     assert locate_quote(db, rec, q)[0] == "QUOTE_EXACT"
+
+
+def test_altered_quote_prefers_the_copy_on_the_pin_page():
+    """A record that holds the opinion twice: an altered quote ties in both copies.
+
+    The first copy has no page marks (it all counts as page 218); the second puts the passage
+    on page 221. With pin 221 the match must be the second copy, so the page is not reported
+    wrong (exam brief 28: Olmstead at 485 was reported "found on page 438").
+    """
+    from brief_auditor.casedb import CaseDB
+    body = "Our Government is the potent, the omnipresent teacher of the whole people.\n"
+    text = "*218 OPINION\n" + body + "More text.\n*219 More.\n*220 More.\n*221 " + body
+    db = CaseDB([{"case_id": "a", "case_name": "Harlow v. Benning", "citations": ["412 Dun. Rep. 3d 218"],
+                  "court": "Supreme Court of Dunmore", "date_filed": "2019-03-11",
+                  "text_status": "available", "text": text}])
+    rec = db.by_id["a"]
+    code, span, _, _ = locate_quote(db, rec, "Our Government is the potent, the omnipotent teacher of the whole people.", [221])
+    assert code == "QUOTE_ALTERED" and db.page_of(rec, span[0]) == 221
+
+
+def test_british_double_l_is_not_a_change(tiny_db):
+    """"imperilled" (ruling) and "imperiled" (brief) are one word, not an altered quote."""
+    from brief_auditor.checks import _canon
+    assert _canon("imperilled") == _canon("imperiled") == "imperiled"
+    assert _canon("called") == "called" and _canon("filled") == "filled"
