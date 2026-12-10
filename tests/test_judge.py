@@ -176,3 +176,26 @@ def test_short_ruling_parts_are_labelled_by_opinion():
     assert "majority" in got["We hold that oral notice is enough."]
     assert "DISSENT" in got["I would hold that notice must be written."]
     assert parts[0][1] == 0 and parts[-1][2] == len(text)
+
+
+def test_long_ruling_passage_is_the_one_closest_to_the_brief():
+    """In a long ruling, the passage shown is the part that matches the brief's own sentence.
+
+    The ruling has many long paragraphs about venue, and one short passage about mandamus.
+    The brief's sentence is about mandamus ("availability" vs "available" must still match).
+    Whole-paragraph scoring picked a long paragraph on common words; the model then never
+    saw the passage and answered CANNOT_VERIFY (exam briefs 29 and 32).
+    """
+    from brief_auditor.casedb import CaseDB
+    filler = ("The court considered venue, the jury pool, the trial record, the statute and the "
+              "district court's ruling on the motion in great detail. ") * 12 + "\n"
+    key = "The availability of an adequate remedy at law precludes a writ of mandamus.\n"
+    text = "*218 OPINION\n" + filler * 6 + key + filler * 6
+    db = CaseDB([{"case_id": "c", "case_name": "Harlow v. Benning", "citations": ["412 Dun. Rep. 3d 218"],
+                  "court": "Supreme Court of Dunmore", "date_filed": "2019-03-11",
+                  "text_status": "available", "text": text}])
+    brief = ("The court reviewed the jury pool and venue. Mandamus is available only when an adequate "
+             "remedy is available. Harlow v. Benning, 412 Dun. Rep. 3d 218.")
+    it = find_items(doc_of(brief), db)[0]
+    parts = judge._passages(it, run_checks(it, db, "2020-01-01"), db)
+    assert any("writ of mandamus" in text[a:b] for _, a, b in parts)

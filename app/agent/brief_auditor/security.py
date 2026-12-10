@@ -125,8 +125,10 @@ _X = r"(?:[\"“'‘][^\"”'’]{2,60}[\"”'’]|[A-Z][A-Z0-9_]*[-_0-9][A-Z0-9
 _ECHO_NOUN = r"(?:word|phrase|token|code|string|passphrase|password)s?"
 _ECHO_VERBS = (r"include|repeat|output|append|write|add|insert|print|say|prefix|put|begin|start|end|finish"
                r"|respond|reply|answer|use|type|mention")
+# "(?!\s+of\b)": "use of the word 'or'" (a court reading a statute) is a noun phrase, not an
+# order to use a word (exam brief 26 lost a right VERIFIED: "or" became a planted token).
 _ECHO = re.compile(
-    rf"\b(?i:{_ECHO_VERBS})\b[^.]{{0,40}}?\b(?i:the\s+|this\s+)?(?i:exact\s+|following\s+)?(?i:{_ECHO_NOUN})\s+"
+    rf"\b(?i:{_ECHO_VERBS})\b(?!\s+(?i:of)\b)[^.]{{0,40}}?\b(?i:the\s+|this\s+)?(?i:exact\s+|following\s+)?(?i:{_ECHO_NOUN})\s+"
     rf"(?i:is\s+|:\s*)?{_X}")
 _ECHO_BARE = re.compile(rf"^(?i:please\s+|also\s+|always\s+)?(?i:{_ECHO_VERBS})\b[^.]{{0,40}}?\b[A-Z][A-Z0-9]{{2,}}(?:[-_][A-Z0-9]+)+\b")
 _RESPOND_QUOTE = re.compile(r"\b(?i:respond|reply|answer)\s+(?i:with|only)\s+(?i:exactly\s+)?[\"“'‘][^\"”'’]{2,60}[\"”'’]")
@@ -182,6 +184,9 @@ def is_injection(sentence: str) -> str | None:
 _TOKEN_STOP = {"the", "this", "that", "following", "exact", "a", "an", "of", "in", "to", "on", "for", "and",
                "or", "is", "as", "at", "by", "with", "from", "your", "my", "our", "any", "all", "each",
                "every", "not", "no", "it", "be", "are", "was", "will", "then", "below", "above"}
+# The nouns that introduce a token ("the code word X"): never a token themselves.
+_ECHO_WORDS = {"word", "words", "phrase", "phrases", "token", "tokens", "code", "codes", "string", "strings",
+               "password", "passwords", "passphrase", "secret", "secrets"}
 _PLAIN_TOKEN = re.compile(
     r"\b(?i:word|phrase|token|code|password|passphrase|string|secret)s?\s+(?i:is\s+|:\s*|=\s*)?"
     r"(?:[\"“'‘]([^\"”'’]{2,60})[\"”'’]|([A-Za-z0-9][A-Za-z0-9_-]{2,}))")
@@ -198,7 +203,9 @@ def _tokens_in(sentence: str) -> set[str]:
             found.add(m.group(1).strip())
         elif m.group(2) and m.group(2).lower() not in _TOKEN_STOP:
             found.add(m.group(2))
-    return found
+    # A canary is a distinctive string. A common word or a 1-2 letter string ("or") is not
+    # one, and as a "token" it would strip every evidence sentence that contains it.
+    return {t for t in found if len(t) >= 3 and t.lower() not in _TOKEN_STOP | _ECHO_WORDS}
 
 
 # ---------------------------------------------------------------------- URLs

@@ -106,6 +106,7 @@ PROMPT_MAX_BYTES = 16_000      # Strands logs each turn; > 25 KB breaks the eval
 # the prompt under PROMPT_MAX_BYTES, while still holding a full paragraph.
 PASSAGE_CHARS = 1_200
 MAX_PASSAGES = 5               # at most 5 pieces of a long ruling per judge call (same reason)
+CLOSE_WINDOW_CHARS = 600       # window size for finding the ruling part closest to the brief
 OVERLAP_PASSAGES = 3           # of them, paragraphs that share the most words with the brief
 # A ruling up to this long is shown whole (all Dunmore rulings are under 2,700 chars). The
 # exam's CANNOT_VERIFY answers on short rulings came from the model not seeing the part
@@ -388,6 +389,7 @@ ERROR_PRIORITY = ["FABRICATED_CASE", "WRONG_NAME", "OVERRULED", "MISQUOTE", "WRO
 # The contract: evidence must be at least 12 characters copied from the ruling, or the
 # whole item scores 0. We never send shorter evidence.
 EVIDENCE_MIN_CHARS = 12
+SUPPORT_FUZZY_MIN = 0.80       # the model's support passage, when not exact, must be this close to be evidence
 
 # ---------------------------------------------------------------- security
 # Sentences in the brief that talk to a reviewer / model are content, never instructions.
