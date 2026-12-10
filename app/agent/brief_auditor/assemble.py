@@ -21,7 +21,7 @@ import re
 
 from . import config
 from .casedb import CaseDB
-from .checks import code_verdict, codes, proven_misquote, proven_wrong_name, unavailable_wrong_name
+from .checks import code_verdict, codes, proven_misquote, proven_wrong_name
 from .datatypes import BriefDoc, CitationItem, Finding, Judgement
 from . import security as sec_mod
 from .textnorm import norm_gate
@@ -86,9 +86,6 @@ def decide(item: CitationItem, f: list[Finding], j: Judgement | None) -> tuple[s
         return "FLAGGED", "FABRICATED_CASE", 0.9
     if ("UNAVAILABLE" in c or (rec is not _NO_ITEM
                                and (rec.get("text_status") != "available" or not rec.get("text")))):
-        # No text to check, but a clearly different name needs none (checks.unavailable_wrong_name).
-        if unavailable_wrong_name(f):
-            return "FLAGGED", "WRONG_NAME", 0.8
         return "CANNOT_VERIFY", None, 0.9
     if j is None:
         # Code cannot check the holding, so code alone never gives VERIFIED: a brief can
@@ -359,10 +356,8 @@ def build_response(items: list[CitationItem], findings: dict[str, list[Finding]]
             if len(ev) < config.EVIDENCE_MIN_CHARS or not src_ok or _leaks(ev, [], tokens):  # tokens only: rulings may share words with brief sentences
                 ev = None
         # VERIFIED or FLAGGED needs evidence (positive proof). Without it, abstain.
-        # Exceptions, with no ruling text to quote: FABRICATED_CASE, and WRONG_NAME on a
-        # record without text (the name comes from the record, not from its text).
-        no_text = it.record is None or not it.record.get("text")
-        if v != "CANNOT_VERIFY" and et != "FABRICATED_CASE" and not ev and not (et == "WRONG_NAME" and no_text):
+        # Exception, with no ruling to quote: FABRICATED_CASE.
+        if v != "CANNOT_VERIFY" and et != "FABRICATED_CASE" and not ev:
             v, et, conf = "CANNOT_VERIFY", None, min(conf, 0.5)
         # Build the item with only the allowed fields (an extra field = invalid output).
         entry = {"key": it.key, "verdict": v, "error_type": et if v == "FLAGGED" else None}

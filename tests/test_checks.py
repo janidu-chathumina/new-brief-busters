@@ -506,25 +506,16 @@ def test_no_page_marks_gives_page_unchecked_not_a_wrong_page():
     assert "PIN_OUT_OF_RANGE" in codes(run_checks(far, db, "2020-01-01"))
 
 
-def test_unavailable_record_with_a_clearly_different_name_is_wrong_name(tiny_db):
-    """No ruling text, but the brief names another case: WRONG_NAME (the name needs no text).
-
-    A matching name on a record without text stays CANNOT_VERIFY (the contract's rule).
-    Exam briefs 33/34: "Charles v. Orange County" printed for Sands v. Davis.
-    """
-    from brief_auditor.assemble import build_response, validate_response
-    from brief_auditor.datatypes import BriefDoc
+def test_unavailable_record_stays_cannot_verify_even_with_another_name(tiny_db):
+    """No ruling text: CANNOT_VERIFY (the contract's rule), even when the brief names another
+    case. Flagging WRONG_NAME there did not help: exam brief 34 still failed with 986 F.2d
+    1418 (no text) flagged WRONG_NAME, and there is no ruling text to give as evidence."""
     wrong = item(tiny_db, "See Waterhouse v. District of Columbia, 420 Dun. Rep. 3d 77 (Dun. 2020).")
     f = run_checks(wrong, tiny_db, "2021-12-31")
     assert "UNAVAILABLE" in codes(f) and "NAME_MISMATCH" in codes(f)
-    assert decide(wrong, f, None)[:2] == ("FLAGGED", "WRONG_NAME")
-    right = item(tiny_db, "See Ostrander v. Kell, 420 Dun. Rep. 3d 77 (Dun. 2020).")
-    f2 = run_checks(right, tiny_db, "2021-12-31")
-    assert decide(right, f2, None)[0] == "CANNOT_VERIFY"
-    doc = doc_of("See Waterhouse v. District of Columbia, 420 Dun. Rep. 3d 77 (Dun. 2020).")
-    resp = build_response([wrong], {wrong.key: f}, {}, tiny_db, "2021-12-31", doc)
-    assert not validate_response(resp)
-    assert (resp["items"][0]["verdict"], resp["items"][0]["error_type"]) == ("FLAGGED", "WRONG_NAME")
+    assert decide(wrong, f, None)[0] == "CANNOT_VERIFY"
+    assert decide(wrong, f, Judgement("FLAGGED", "WRONG_NAME", None, 0.95, ""))[0] == "CANNOT_VERIFY"
+    assert code_verdict(f)[0] == "CANNOT_VERIFY"
 
 
 # ---------------------------------------------------------------- exam briefs 26-32 (federal)
@@ -620,3 +611,15 @@ def test_clear_wrong_name_wins_over_an_unsure_model(tiny_db):
     f = run_checks(it, tiny_db, "2021-12-31")
     assert decide(it, f, Judgement("CANNOT_VERIFY", None, None, 0.5, ""))[:2] == ("FLAGGED", "WRONG_NAME")
     assert decide(it, f, Judgement("VERIFIED", None, None, 0.9, ""))[:2] == ("FLAGGED", "WRONG_NAME")
+
+
+def test_ruling_brackets_left_out_by_the_brief_is_exact():
+    """The ruling prints "give [Title IX] the scope"; the brief quotes it without the
+    brackets. Same words, so QUOTE_EXACT. As QUOTE_ALTERED the model flagged a false
+    MISQUOTE on exam brief 30 (North Haven, 456 U.S. 512), which had passed before."""
+    db = _one("North Haven Bd. of Ed. v. Bell", ["456 U.S. 512"],
+              "*521 OPINION\nThere is no doubt that \"if we are to give [Title IX] the scope that its origins "
+              "dictate, we must accord it a sweep as broad as its language.\" More text.\n")
+    rec = db.lookup_cite("456 U.S. 512")
+    q = "if we are to give Title IX the scope that its origins dictate, we must accord it a sweep as broad as its language"
+    assert locate_quote(db, rec, q)[0] == "QUOTE_EXACT"

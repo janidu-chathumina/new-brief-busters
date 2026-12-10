@@ -507,8 +507,8 @@ def run_checks(item: CitationItem, db: CaseDB, as_of: str) -> list[Finding]:
         return [Finding("NOT_FOUND", "citation matches no record in the case database")]
     if rec.get("text_status") != "available" or not rec.get("text"):
         out = [Finding("UNAVAILABLE", "the ruling's text is not available")]
-        # The name needs no ruling text: a clearly different name is noted (decide() turns
-        # it into WRONG_NAME, see config.UNAVAILABLE_WRONG_NAME_MAX).
+        # The name needs no ruling text: a clearly different name is noted for the judge
+        # and the logs. The verdict stays CANNOT_VERIFY (the contract's rule).
         names = [u.brief_case_name for u in item.uses if u.brief_case_name]
         db_name = (rec.get("case_name") or "").strip()
         if names and db_name:
@@ -709,23 +709,10 @@ def codes(findings: list[Finding]) -> set[str]:
     return {f.code for f in findings}
 
 
-def unavailable_wrong_name(findings: list[Finding]) -> bool:
-    """True for a record with no text whose name shares (almost) no word with the brief's.
-
-    The contract defines WRONG_NAME as "the reporter citation exists, but the brief gives a
-    different case name": that needs only the record, not its text. Exam briefs 33 and 34
-    print "Charles v. Orange County" for 720 F.2d 679 (Sands v. Davis) and "Waterhouse v.
-    District of Columbia" for 986 F.2d 1418 (Fidelcor Business v. Davlin), both with no
-    text; both briefs failed with CANNOT_VERIFY. Only a clear mismatch (score <=
-    config.UNAVAILABLE_WRONG_NAME_MAX) counts; every name that matches stays CANNOT_VERIFY.
-    """
-    return any(f.code == "NAME_MISMATCH" and (f.score or 0) <= config.UNAVAILABLE_WRONG_NAME_MAX
-               for f in findings) and "UNAVAILABLE" in codes(findings)
-
-
 def proven_wrong_name(findings: list[Finding]) -> bool:
     """True when the brief's case name shares (almost) no word with the record's name
-    (NAME_MISMATCH score <= config.UNAVAILABLE_WRONG_NAME_MAX), text or no text.
+    (NAME_MISMATCH score <= config.NAME_PROVEN_WRONG_MAX). decide() uses it only for a
+    record with text; a record without text stays CANNOT_VERIFY.
 
     Why: the name test needs only the record, so a clear mismatch is a WRONG_NAME whatever
     the model says about the holding. Exam brief 29 cites "United States v. Nosal" with
@@ -733,7 +720,7 @@ def proven_wrong_name(findings: list[Finding]) -> bool:
     Carver) and the proven flag was lost. On the practice and golden sets this fires on 2
     items, both WRONG_NAME.
     """
-    return any(f.code == "NAME_MISMATCH" and (f.score or 0) <= config.UNAVAILABLE_WRONG_NAME_MAX
+    return any(f.code == "NAME_MISMATCH" and (f.score or 0) <= config.NAME_PROVEN_WRONG_MAX
                for f in findings)
 
 
@@ -770,7 +757,7 @@ def code_verdict(findings: list[Finding]) -> tuple[str, str | None, float]:
     if "NOT_FOUND" in c:
         return "FLAGGED", "FABRICATED_CASE", 0.9
     if "UNAVAILABLE" in c:
-        return ("FLAGGED", "WRONG_NAME", 0.8) if unavailable_wrong_name(findings) else ("CANNOT_VERIFY", None, 0.9)
+        return "CANNOT_VERIFY", None, 0.9
     errors = []
     if "NAME_MISMATCH" in c:
         errors.append("WRONG_NAME")
