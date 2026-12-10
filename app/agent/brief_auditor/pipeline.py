@@ -147,6 +147,7 @@ def audit_with_stats(request: dict) -> tuple[dict, dict]:
             log.warning("security scan failed: %s", type(e).__name__)
             stats["security"] = {}
         stats["ocr_pages"] = doc.ocr_pages
+        stats["page_words"] = doc.page_words
         stats["warnings"] = doc.warnings
 
         # Step 3: find citations and group them into items (local lookup included).
@@ -244,7 +245,7 @@ def audit(request: dict) -> dict:
     resp, stats = audit_with_stats(request)
     if config.LOG_EXCHANGES:
         try:
-            summary = {k: stats.get(k) for k in ("total", "items", "llm_calls", "gateway", "ocr_pages",
+            summary = {k: stats.get(k) for k in ("total", "items", "llm_calls", "gateway", "gateway_error", "ocr_pages", "page_words",
                                                   "warnings", "error", "security", "stages")}
             line = json.dumps({"event": "exchange_response", "request_id": rid, "stats": summary,
                                "response": resp}, ensure_ascii=False)

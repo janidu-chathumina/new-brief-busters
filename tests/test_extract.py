@@ -393,7 +393,8 @@ def test_every_inset_image_on_a_text_page_is_ocrd_largest_first(monkeypatch):
     from brief_auditor import extract
     doc = pymupdf.open()
     page = doc.new_page()
-    page.insert_text((72, 72), "The tenant relies on the cases shown in the figures below. " * 3)
+    # a text box wraps the lines (insert_text would run off the page and lose words)
+    page.insert_textbox(pymupdf.Rect(72, 40, 540, 190), "The tenant relies on the cases shown in the figures below. " * 3, fontsize=9)
     pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 20, 20), 0)
     pix.clear_with(200)
     w, h = page.rect.width, page.rect.height
@@ -408,3 +409,63 @@ def test_every_inset_image_on_a_text_page_is_ocrd_largest_first(monkeypatch):
     out = extract_brief(data, "pdf")
     assert sorted(seen) == [b"0.5", b"0.6"]                 # both insets, not the logo
     assert "Inset 0.6 text." in out.text and "Inset 0.5 text." in out.text and out.ocr_pages == [1]
+
+
+def _strip_page(text: str, images: list[tuple[float, float]]):
+    """One page with `text` and grey images of (width share, height share) of the page."""
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_textbox(pymupdf.Rect(72, 40, 540, 140), text, fontsize=9)
+    pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 20, 20), 0)
+    pix.clear_with(200)
+    w, h = page.rect.width, page.rect.height
+    y = 150
+    for fw, fh in images:
+        page.insert_image(pymupdf.Rect(72, y, 72 + w * fw, y + h * fh), pixmap=pix, keep_proportion=False)
+        y += h * fh + 20
+    return doc.tobytes(), w
+
+
+def test_a_thin_wide_citation_strip_is_ocrd_but_a_small_logo_is_not(monkeypatch):
+    """Hint 1: a citation can sit in a one-line picture, far under 5% of the page.
+
+    A strip 60% wide and 1.5% high (0.9% of the page) is OCR'd; a square logo of about the
+    same area is not (logos are narrow).
+    """
+    from brief_auditor import extract
+    data, w = _strip_page("The tenant relies on the case shown in the strip below this line. " * 3,
+                          [(0.6, 0.015), (0.1, 0.09)])
+    seen = []
+    monkeypatch.setattr(extract, "_render", lambda pg, bbox: repr(round((bbox[2] - bbox[0]) / w, 1)).encode())
+    monkeypatch.setattr(extract, "_ocr", lambda png, pno, sha: seen.append(png) or "Harlow v. Benning, 412 Dun. Rep. 3d 218.")
+    monkeypatch.setattr(config, "OCR_MODE", "textract")
+    out = extract_brief(data, "pdf")
+    assert seen == [b"0.6"]
+    assert "412 Dun. Rep. 3d 218" in out.text
+
+
+def test_a_scan_with_a_short_text_layer_is_ocrd_and_words_are_logged(monkeypatch):
+    """Hint 1: a scanned page can carry a short text layer (a header): OCR it anyway.
+
+    The page has 7 words of text (over 40 chars, so the char rule alone would miss it). Its
+    OCR text has many more words, so it is kept. page_words logs the 7.
+    """
+    from brief_auditor import extract
+    data, _ = _strip_page("Appellant's Opening Brief, Case No. 24-118, filed March", [])
+    body = "The court held that written notice is required. " * 6 + "Harlow v. Benning, 412 Dun. Rep. 3d 218."
+    monkeypatch.setattr(extract, "_ocr", lambda png, pno, sha: body)
+    monkeypatch.setattr(config, "OCR_MODE", "textract")
+    out = extract_brief(data, "pdf")
+    assert out.page_words == [7] and out.ocr_pages == [1]
+    assert "412 Dun. Rep. 3d 218" in out.text
+
+
+def test_a_short_real_page_is_not_doubled_by_ocr(monkeypatch):
+    """A short real page (a signature block) is OCR'd, but OCR adds no new words: drop it."""
+    from brief_auditor import extract
+    text = "Respectfully submitted, Jane Roe, Counsel for Appellant, dated March"
+    data, _ = _strip_page(text, [])
+    monkeypatch.setattr(extract, "_ocr", lambda png, pno, sha: text)
+    monkeypatch.setattr(config, "OCR_MODE", "textract")
+    out = extract_brief(data, "pdf")
+    assert out.ocr_pages == [] and out.text.count("Respectfully") == 1

@@ -135,7 +135,10 @@ def lookup_citations(citations: list[str], stats: dict | None = None) -> dict[st
         stats["gateway"] = "timeout"
     except Exception as e:
         log.warning("gateway lookup failed (%s: %s); using local index", type(e).__name__, str(e)[:200])
+        # Keep a short reason: tools/exam_logs.py shows it, so a broken Gateway (no target,
+        # no permission) is seen in the logs instead of only as a low Architecture score.
         stats["gateway"] = f"error: {type(e).__name__}"
+        stats["gateway_error"] = str(e)[:160]
     finally:
         # Do not wait for a stuck call; the request goes on with the local index.
         ex.shutdown(wait=False)

@@ -272,6 +272,70 @@ def _context_span(text: str, start: int, after_pins: int, lo: int) -> tuple[int,
     return cs, ce
 
 
+# A sentence that goes on about the case just cited ("It reasoned ...", "There, the court
+# ...", "The court also held ..."): it belongs to that case, not to the next citation. Only
+# a court subject with a court verb counts: "It is undisputed" or "Its declarations" can be
+# about a party or a statute.
+_COURT_VERB = (r"(?:held|holds|reasoned|explained|noted|found|concluded|stressed|emphasi[sz]ed|observed|"
+               r"added|rejected|declined|recognized|relied|reached|went on|also|further|then|there)")
+_FOLLOW_ON_RE = re.compile(
+    rf"(?:(?:It|The court|That court|This court) {_COURT_VERB}"
+    r"|(?:There|In that case|In so holding|In doing so),? (?:the court|it)\s)\b")
+
+
+def _surname(name: str | None) -> str:
+    """Last word of the first party ("Beaumont v. Hale" -> "Beaumont"), or ""."""
+    first = re.split(r"\s+v\.\s+", name or "", maxsplit=1)[0].strip()
+    words = re.findall(r"[A-Z][\w'\-]+", first)
+    return words[-1] if words else ""
+
+
+def _move_follow_on(text: str, prev: CitationUse | None, prev_ce: int, cs: int, start: int,
+                    this_name: str | None) -> tuple[int, int]:
+    """Hand the previous case's follow-on sentences back to it.
+
+    Takes the previous use, the end offset of its context, this citation's context start,
+    its own start and its case name. Returns (new context start, new previous context end).
+
+    The context window of a citation reaches up to three sentences back. When the brief
+    discusses case A ("Beaumont v. Hale, 412 ... . There the court required written notice.
+    It reasoned that ...") and then turns to case B, those A sentences fell into B's
+    context and B's paraphrase was judged against A's reasoning. Walking forward from the
+    end of A's context, each sentence that opens like a follow-on ("It held", "There, the
+    court", "The Beaumont court reasoned", "Beaumont also ...") and does not name B moves to
+    A's context, at most three. It stops at the first sentence that is not a follow-on.
+    """
+    if prev is None or cs >= start or prev_ce > start:
+        # No previous case, or A's context runs past B's start (both cited in one sentence).
+        return cs, prev_ce
+    if not re.search(r"[.!?][\"'”’)\]]*\s*$", text[max(0, prev_ce - 4):prev_ce]):
+        # A's context was cut at its 250-character cap, not at a sentence end: it may stop
+        # inside B's sentence, so leave B's context as it is.
+        return cs, prev_ce
+    if re.search(r"[.!?][\"'”’)\]]*\s+\S", text[prev.end:prev_ce].rstrip()):
+        # A's tail holds more than the rest of its own sentence: a footnote mark after the
+        # citation ("(2012). 1 Purchase price may ...") hides the sentence end, and the next
+        # sentence is B's claim. Leave B's context as it is.
+        return cs, prev_ce
+    a, b = _surname(prev.brief_case_name), _surname(this_name)
+    # Walk the sentences from the end of A's context (its own sentence's tail is already
+    # there) up to B's own sentence.
+    window = text[prev_ce:start]
+    s0 = moved = 0
+    for m in _CLAIM_END_RE.finditer(window):  # B's own sentence has no end here: never moved
+        sent = window[s0:m.end()]
+        lead = sent.lstrip()
+        own = bool(b) and re.search(rf"\b{re.escape(b)}\b", sent)
+        follow = _FOLLOW_ON_RE.match(lead) or (a and re.match(rf"(?:The )?{re.escape(a)}(?: court)? {_COURT_VERB}\b", lead))
+        if own or not follow or moved >= 3:
+            break
+        s0, moved = m.end(), moved + 1
+    if s0:
+        prev.context += window[:s0]
+    # B's context never starts inside A's (tail of A's sentence, or its follow-ons).
+    return max(cs, prev_ce + s0), prev_ce + s0
+
+
 def _quote_near(text: str, start: int, end: int, floor: int, floor_after: int | None = None) -> str | None:
     """Return the quote that goes with a citation, or None.
 
@@ -418,6 +482,7 @@ def find_uses(doc: BriefDoc, db: CaseDB) -> list[CitationUse]:
     prev_after = None  # offset after the previous citation's pins (its quote lead-in starts there)
     prev_quote_end = 0  # end of the quote the previous citation introduced ("held: “...”"), if any
     prev_cs = 0  # context start of the previous citation (shared by a string citation)
+    prev_ce = 0  # context end of the previous citation (follow-on sentences extend it)
     taken: set = set()  # block quotes already given to a citation (E18)
     for m in db.cite_regex.finditer(text):
         vol, rep, page = m.group(1), m.group(2), m.group(3)
@@ -456,6 +521,9 @@ def find_uses(doc: BriefDoc, db: CaseDB) -> list[CitationUse]:
         if (uses and re.fullmatch(r"\s*(?:\([^()]{0,60}\)\s*)?;[^;“”\"]{0,200}", between)
                 and not _CLAIM_END_RE.search(between)):
             cs = min(cs, prev_cs)
+        else:
+            name = _case_name_before(text, start, prev_end)
+            cs, prev_ce = _move_follow_on(text, uses[-1] if uses else None, prev_ce, cs, start, name)
         qa = _quote_after_span(text, after_pins)
         uses.append(CitationUse(
             key=key, volume=volume, reporter=rep_clean, first_page=first, pins=pins,
@@ -473,6 +541,7 @@ def find_uses(doc: BriefDoc, db: CaseDB) -> list[CitationUse]:
         prev_end = end
         prev_after = after_pins
         prev_cs = cs
+        prev_ce = ce
         # The quote this citation introduces belongs to it, not to the next citation.
         prev_quote_end = qa[1] if qa and uses[-1].quote == qa[0] else 0
     return sorted(uses + _id_uses(text, uses), key=lambda u: u.start)

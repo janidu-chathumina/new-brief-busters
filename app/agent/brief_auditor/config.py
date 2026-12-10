@@ -372,6 +372,15 @@ OCR_MIN_CHARS = 40             # a page with fewer visible chars is treated as a
 OCR_IMAGE_AREA = 0.05          # an image covering more of the page is OCR'd
 # (a pasted paragraph or a small inset quoting a single citation can be a thin strip,
 # well under a third of the page; 0.30 missed a ~7.6%-area inset holding a real citation)
+# A page whose text layer has fewer words is OCR'd whole (a scan with a short text layer,
+# e.g. a header or Bates stamp). The OCR text is kept only if it has OCR_EXTRA_WORDS more
+# words than the text layer, so a short real page (signature block) is not doubled.
+OCR_MIN_WORDS = 30
+OCR_EXTRA_WORDS = 15
+# A wide, thin image (a one-line citation pasted as a picture) is OCR'd even under
+# OCR_IMAGE_AREA: over OCR_STRIP_AREA of the page and at least OCR_STRIP_WIDTH of its width.
+OCR_STRIP_AREA = 0.006
+OCR_STRIP_WIDTH = 0.30
 OCR_MAX_IMAGES_PER_PAGE = 3    # images OCR'd per text page, largest first (logos are small)
 OCR_DPI = 200                  # render quality for OCR: sharp enough to read, small to send
 OCR_MAX_WORKERS = 4            # pages OCR'd at the same time (speed vs. Textract limits)

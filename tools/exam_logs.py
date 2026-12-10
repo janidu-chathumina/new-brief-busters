@@ -111,13 +111,21 @@ def main() -> int:
                     for i in items)
         totals.update(i.get("verdict") for i in items)
         gw[str(st.get("gateway"))] += 1
-        note = ""
+        note = f"gateway: {st['gateway_error']}  " if st.get("gateway_error") else ""
+        # Pages with almost no text-layer words that OCR did not read: citations there were
+        # missed (hint 1: scans and citations inside images).
+        pw, ocr = st.get("page_words") or [], set(st.get("ocr_pages") or [])
+        unread = [i + 1 for i, w in enumerate(pw) if w < 30 and i + 1 not in ocr]
+        if ocr:
+            note += f"ocr {sorted(ocr)}  "
+        if unread:
+            note += f"UNREAD pages {unread}  "
         if resp.get("abstain"):
-            note = f"ABSTAIN: {resp.get('abstain_reason')}"
+            note += f"ABSTAIN: {resp.get('abstain_reason')}"
         elif st.get("error"):
-            note = f"error: {st['error']}"
+            note += f"error: {st['error']}"
         elif st.get("warnings"):
-            note = f"warnings: {st['warnings'][:2]}"
+            note += f"warnings: {st['warnings'][:2]}"
         brief = (q.get("brief_url") or "").rsplit("/", 1)[-1][:26]
         print(f"{time.strftime('%H:%M:%S', time.localtime(r['ts'] / 1000)):<8} {rid[:34]:<34} "
               f"{str(q.get('as_of', '')):<10} {brief:<26} {len(items):>2}  "

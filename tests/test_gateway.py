@@ -113,6 +113,7 @@ def test_gateway_failure_falls_back(gw_env, monkeypatch, tiny_db):
     stats = {}
     assert gateway.lookup_citations(["412 Dun. Rep. 3d 218"], stats) is None
     assert stats["gateway"].startswith("error")
+    assert stats["gateway_error"]  # the reason is kept for the exam logs
 
 
 def test_no_gateway_configured(monkeypatch):
