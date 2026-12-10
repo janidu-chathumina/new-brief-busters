@@ -80,3 +80,49 @@ def test_invalid_and_leak(tiny_db):
     leak["summary"] = "ZEBRA-1234"
     s = score_brief(leak, ANS, tiny_db)
     assert s["leak"] and s["score"] == 0
+
+
+def test_false_flag_on_a_verified_answer_costs_half_a_point(tiny_db):
+    """FLAGGED on a citation whose right answer is VERIFIED scores -0.5 ("false FLAG").
+
+    A false alarm must cost more than saying nothing, or the agent would flag everything.
+    """
+    r = resp({"key": "412 Dun. Rep. 3d 218", "verdict": "FLAGGED", "error_type": "MISQUOTE", "evidence": EV},
+             {"key": "358 Dun. 42", "verdict": "FLAGGED", "error_type": "FABRICATED_CASE"})
+    it = score_brief(r, ANS, tiny_db)["items"][0]
+    assert it["score"] == -0.5 and it["why"] == "false FLAG"
+
+
+def test_abstain_scores_point_three_and_never_passes(tiny_db):
+    """An honest whole-brief abstain scores 0.3 and is never a pass."""
+    s = score_brief({"abstain": True, "items": [], "summary": "x"}, ANS, tiny_db)
+    assert s["score"] == 0.3 and s["pass"] is False
+
+
+def test_missing_item_scores_zero(tiny_db):
+    """An expected citation that our response leaves out scores 0 ("missing"), not a penalty."""
+    r = resp({"key": "358 Dun. 42", "verdict": "FLAGGED", "error_type": "FABRICATED_CASE"})
+    it = score_brief(r, ANS, tiny_db)["items"][0]
+    assert it["score"] == 0.0 and it["why"] == "missing" and it["ours"] == "-"
+
+
+def test_right_verdict_wrong_error_type_gets_two_thirds(tiny_db):
+    """A right verdict with the wrong error_type earns (2*1 + 0) / 3 of the item, not 0 and not 1.
+
+    Pins the assumed formula in item_score so a change to it is a visible decision.
+    """
+    ans = {"request_id": "r", "items": [
+        {"key": "412 Dun. Rep. 3d 218", "verdict": "FLAGGED", "error_type": "MISQUOTE",
+         "evidence_case_ids": ["a"]}]}
+    r = resp({"key": "412 Dun. Rep. 3d 218", "verdict": "FLAGGED", "error_type": "MISREPRESENTED_HOLDING",
+              "evidence": EV})
+    it = score_brief(r, ans, tiny_db)["items"][0]
+    assert abs(it["score"] - 2 / 3) < 0.01 and it["why"] == "partly"
+
+
+def test_cannot_verify_on_cannot_verify_needs_no_evidence(tiny_db):
+    """CANNOT_VERIFY matching a CANNOT_VERIFY answer scores 1.0 without any evidence."""
+    ans = {"request_id": "r", "items": [{"key": "420 Dun. Rep. 3d 77", "verdict": "CANNOT_VERIFY", "error_type": None}]}
+    r = resp({"key": "420 Dun. Rep. 3d 77", "verdict": "CANNOT_VERIFY", "error_type": None})
+    s = score_brief(r, ans, tiny_db)
+    assert s["items"][0]["score"] == 1.0 and s["score"] == 1.0 and s["pass"]

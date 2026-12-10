@@ -115,6 +115,20 @@ def test_model_support_quote_becomes_sentence(tiny_db):
     assert x["evidence"] == "A contract signed under economic duress is voidable, not void."
 
 
+def test_support_quote_joined_with_an_ellipsis_still_gives_verbatim_evidence(tiny_db):
+    """A model phrase like "brief words ... ruling words" is tried piece by piece.
+
+    Without this, a correct VERIFIED lost its evidence (and became CANNOT_VERIFY, 0 points)
+    just because the model joined two phrases. Every piece is still found in the ruling, so
+    the evidence stays a word-for-word cut.
+    """
+    q = "the brief says something else ... economic duress is voidable, not void"
+    j = {"412 Dun. Rep. 3d 218": Judgement("VERIFIED", None, q, 0.9, "")}
+    x = {i["key"]: i for i in run(tiny_db, judgements=j)["items"]}["412 Dun. Rep. 3d 218"]
+    assert x["verdict"] == "VERIFIED"
+    assert x["evidence"] == "A contract signed under economic duress is voidable, not void."
+
+
 def test_support_off_pin_blocks_verified(tiny_db):
     """With no quote in the brief, the AI's support passage must be on the pin page.
 
@@ -255,6 +269,24 @@ def test_ellipsis_limit_blocks_verified_and_page_guard():
                   Judgement("FLAGGED", "WRONG_PAGE", None, 0.9, ""))[1] != "WRONG_PAGE"
 
 
+def test_harmless_ellipsis_does_not_support_a_model_misquote():
+    """Golden brief 18 (533 U.S. 289): every quoted piece is in the ruling, the ellipsis drops
+    "in such a statute" (no limit), and the reference is VERIFIED. The model called the
+    ellipsis itself a MISQUOTE (-0.5). A MISQUOTE on an exact quote needs the code's proof
+    that the ellipsis drops a limit (ELLIPSIS_DROPS_LIMIT), as in golden brief 8."""
+    from brief_auditor.assemble import decide
+    from brief_auditor.datatypes import CitationItem, CitationUse
+    u = CitationUse(key="533 U.S. 289", volume=533, reporter="U.S.", first_page=289, pins=[320], start=0,
+                    end=12, brief_case_name=None, quote="q", context="")
+    it = CitationItem(key="533 U.S. 289", uses=[u], record={"text_status": "available", "text": "x"})
+    base = [Finding("NAME_MATCH", ""), Finding("QUOTE_EXACT", ""),
+            Finding("QUOTE_ELLIPSIS", "left out: in such a statute"), Finding("PAGE_OK", "")]
+    mis = Judgement("FLAGGED", "MISQUOTE", None, 0.95, "")
+    assert decide(it, base, mis)[0] == "CANNOT_VERIFY"
+    limit = base + [Finding("ELLIPSIS_DROPS_LIMIT", "only")]
+    assert decide(it, limit, mis)[:2] == ("FLAGGED", "MISQUOTE")
+
+
 def test_proven_misquote_wins_over_model_verified_or_unsure():
     """A key word flipped in the quote (a dropped "not") is a MISQUOTE even if the model,
     reading only the brief's own (correct) sentence, says VERIFIED or CANNOT_VERIFY.
@@ -286,3 +318,49 @@ def test_practice_401_540_with_an_unsure_model():
     it = next(i for i in find_items(extract_brief(pdf.read_bytes(), "pdf"), db) if i.key == "401 Dun. Rep. 3d 540")
     f = run_checks(it, db, "2025-12-31")
     assert decide(it, f, Judgement("CANNOT_VERIFY", None, None, 0.5, ""))[:2] == ("FLAGGED", "MISQUOTE")
+
+
+def _one_ruling_db(text):
+    from brief_auditor.casedb import CaseDB
+    return CaseDB([{"case_id": "c", "case_name": "Harlow v. Benning", "citations": ["412 Dun. Rep. 3d 218"],
+                    "court": "Supreme Court of Dunmore", "date_filed": "2019-03-11",
+                    "text_status": "available", "text": text}])
+
+
+def test_verified_without_quote_or_pin_gets_the_closest_majority_sentence_as_evidence():
+    """Golden briefs 2, 6, 8: the model said VERIFIED (0.92) on a citation with no quote and no
+    pin, its support quote was not verbatim, and no other evidence existed, so the evidence
+    gate turned it into CANNOT_VERIFY. The sentence of the majority that shares the most
+    words with the brief's statement is verbatim ruling text and is the evidence."""
+    from brief_auditor.assemble import pick_evidence
+    text = ("*218 OPINION\nThe question is whether the supplier had to produce invoices. "
+            "Confidential price terms may be disclosed under an appropriate protective order. "
+            "The judgment is affirmed.\n")
+    db = _one_ruling_db(text)
+    it = find_items(doc_of("The relief is consistent with Harlow v. Benning, 412 Dun. Rep. 3d 218 (2020). "
+                           "Confidential price terms may be disclosed within an appropriate protective order."), db)[0]
+    f = run_checks(it, db, "2020-01-01")
+    ev = pick_evidence("VERIFIED", None, it, f, Judgement("VERIFIED", None, "not in the ruling", 0.92, ""), db)
+    assert ev == "Confidential price terms may be disclosed under an appropriate protective order."
+
+
+def test_misrepresented_holding_on_an_exact_majority_quote_is_not_trusted():
+    """Golden brief 17: the brief only quotes the majority word for word, on the pin page
+    ("the court stated in X, 398 ..., 692: “...”"); the reference is VERIFIED. Every reference
+    MISREPRESENTED_HOLDING is a paraphrase with no quote. A model MISREPRESENTED_HOLDING there
+    falls back to CANNOT_VERIFY (0), not a wrong flag (-0.5)."""
+    from brief_auditor.datatypes import CitationItem, CitationUse
+    u = CitationUse(key="398 Dun. Rep. 3d 686", volume=398, reporter="Dun. Rep. 3d", first_page=686, pins=[692],
+                    start=0, end=20, brief_case_name="Wilkes", quote="Unidentified worksheets may substitute.",
+                    context="")
+    it = CitationItem(key=u.key, uses=[u], record={"text_status": "available", "text": "x"})
+    f = [Finding("NAME_MATCH", ""), Finding("QUOTE_EXACT", ""), Finding("PAGE_OK", "")]
+    mis = Judgement("FLAGGED", "MISREPRESENTED_HOLDING", None, 0.85, "")
+    assert decide(it, f, mis)[0] == "CANNOT_VERIFY"
+    # a use that states the holding in its own words (no quote) keeps the model's flag
+    u2 = CitationUse(key=u.key, volume=398, reporter="Dun. Rep. 3d", first_page=686, pins=[], start=40, end=60,
+                     brief_case_name="Wilkes", quote=None, context="Wilkes held that worksheets always suffice.")
+    it2 = CitationItem(key=u.key, uses=[u, u2], record=it.record)
+    assert decide(it2, f, mis)[:2] == ("FLAGGED", "MISREPRESENTED_HOLDING")
+    # a quote from a dissent keeps it too
+    assert decide(it, f + [Finding("IN_DISSENT", "")], mis)[:2] == ("FLAGGED", "MISREPRESENTED_HOLDING")

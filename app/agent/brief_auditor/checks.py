@@ -46,7 +46,7 @@ from . import config
 from .casedb import CaseDB
 from .citations import primary_use
 from .datatypes import CitationItem, CitationUse, Finding
-from .textnorm import norm_loose
+from .textnorm import norm_loose, sentence_spans
 
 
 # ------------------------------------------------------------------ names
@@ -72,6 +72,41 @@ def _name_tokens(party: str) -> set[str]:
     return set(toks)
 
 
+# Capital-letter initials in a party name: "INS", "EPA", "I.N.S.", "U.S." (not "St." or "Co.").
+_INITIALS_RE = re.compile(r"(?<![A-Za-z'])(?:[A-Z]\.){2,}|(?<![A-Za-z'])[A-Z]{2,8}(?![A-Za-z'])")
+_INITIALS_SKIP = config.NAME_INITIALS_SKIP
+
+
+def _expand_initials(party: str, other: str) -> str:
+    """Rule M3c: spell out initials in `party` when `other` has the words they stand for.
+
+    "INS" against "Immigration and Naturalization Service" becomes the three words, so the
+    two names share words. Only a run of words in `other` whose first letters (skipping
+    and/of/the/for) spell the initials counts; any other initials are left alone, so a wrong
+    agency ("FCC") still shares nothing. Why: real rulings are cited by agency initials,
+    and the words-only comparison scored them 0.0 (a false WRONG_NAME or a lost VERIFIED).
+    """
+    words = re.findall(r"[A-Za-z0-9']+", other)
+
+    def spell(m: re.Match) -> str:
+        letters = re.sub(r"[^A-Za-z]", "", m.group(0)).lower()
+        for i, w in enumerate(words):
+            if w.lower() in _INITIALS_SKIP:
+                continue
+            got, run = "", []
+            for x in words[i:]:
+                run.append(x)
+                if x.lower() not in _INITIALS_SKIP:
+                    got += x[0].lower()
+                if got == letters and x.lower() not in _INITIALS_SKIP:
+                    return " ".join(run)
+                if not letters.startswith(got):
+                    break
+        return m.group(0)
+
+    return _INITIALS_RE.sub(spell, party)
+
+
 def _split_parties(name: str) -> tuple[str, str]:
     """Split a case name into its two parties: 'Smith v. Jones' -> ('Smith', 'Jones').
 
@@ -83,27 +118,19 @@ def _split_parties(name: str) -> tuple[str, str]:
     return (parts[0], parts[1]) if len(parts) == 2 else (name, "")
 
 
-_ACRONYM_RE = re.compile(r"(?:[A-Z]\.){2,6}|[A-Z]{2,6}")
-_INITIAL_SKIP = {"of", "the", "and", "&", "for", "in", "on", "de"}
-
-
-def _acronym(party: str) -> str:
-    """The party's initials if it is printed as initials ("F.D.I.C.", "NLRB"), else ""."""
-    p = party.strip(" ,")
-    return re.sub(r"\.", "", p).lower() if _ACRONYM_RE.fullmatch(p) else ""
-
-
-def _initials(party: str) -> str:
-    """First letters of the party's words ("Federal Deposit Insurance Corp." -> "fdic")."""
-    return "".join(w[0] for w in re.findall(r"[A-Za-z][\w'’]*", party) if w.lower() not in _INITIAL_SKIP).lower()
+_VOWELS = set("aeiouy")
 
 
 def _same_word(a: str, b: str) -> bool:
-    """Two name words that are one spelling apart: 5+ letters, same first letter and
-    similarity >= 0.8 ("ziglar"/"zigler"). A database name with a typo is not a WRONG_NAME;
-    a planted wrong name is a different name, not one letter changed."""
-    return (len(a) >= 5 and len(b) >= 5 and a[0] == b[0]
-            and difflib.SequenceMatcher(None, a, b).ratio() >= 0.8)
+    """Two name words that are spellings of one name: 5+ letters, same length, and the only
+    difference is one vowel swapped for another ("ziglar"/"zigler", "petersen"/"peterson").
+    A database name with such a typo is not a WRONG_NAME (exam brief 32). A changed
+    consonant is a different name: "Melton" for "Mellon" is a planted WRONG_NAME (golden
+    brief 20), so similarity alone (0.83 there) is not enough."""
+    if len(a) < 5 or len(a) != len(b):
+        return False
+    diff = [(x, y) for x, y in zip(a, b) if x != y]
+    return len(diff) == 1 and diff[0][0] in _VOWELS and diff[0][1] in _VOWELS
 
 
 def name_compare(brief_name: str, db_name: str) -> tuple[float, bool]:
@@ -126,41 +153,26 @@ def name_compare(brief_name: str, db_name: str) -> tuple[float, bool]:
     """
     p1, p2 = _split_parties(brief_name)
     q1, q2 = _split_parties(db_name)
-    b1, b2 = _name_tokens(p1), _name_tokens(p2)
-    d1, d2 = _name_tokens(q1), _name_tokens(q2)
-    # An agency's initials stand for its full name ("F.D.I.C." = "Federal Deposit Insurance
-    # Corp."): the initials take the full name's words (exam brief 31, Landry v. F.D.I.C.).
-    for brief_p, db_p in ((p1, q1), (p2, q2), (p1, q2), (p2, q1)):
-        acro = _acronym(brief_p)
-        if acro and acro == _initials(db_p):
-            if brief_p is p1:
-                b1 = _name_tokens(db_p)
-            else:
-                b2 = _name_tokens(db_p)
-        acro = _acronym(db_p)
-        if acro and acro == _initials(brief_p):
-            if db_p is q1:
-                d1 = _name_tokens(brief_p)
-            else:
-                d2 = _name_tokens(brief_p)
 
-    def contain(a: set[str], b: set[str]) -> float:
-        """Share of the smaller word set found in the other one.
+    def contain(x: str, y: str) -> float:
+        """Share of the smaller word set found in the other one (parties x and y).
 
+        Initials on either side are first spelled out from the other party (rule M3c).
         Both empty -> 1.0 (nothing to compare, no conflict). One empty -> 0.0.
         A word matches the same word or a spelling variant (_same_word: "Ziglar" and
         "Zigler", one letter apart in a 6-letter name).
         """
+        a, b = _name_tokens(_expand_initials(x, y)), _name_tokens(_expand_initials(y, x))
         if not a or not b:
             return 0.0 if (a or b) else 1.0
         small, big = (a, b) if len(a) <= len(b) else (b, a)
         return sum(1 for w in small if w in big or any(_same_word(w, x) for x in big)) / len(small)
 
-    straight = round(min(contain(b1, d1), contain(b2, d2)), 2)
+    straight = round(min(contain(p1, q1), contain(p2, q2)), 2)
     # A name with no " v. " has nothing to swap (its second party is empty).
     if not p2:
         return straight, False
-    swapped = round(min(contain(b2, d1), contain(b1, d2)), 2)
+    swapped = round(min(contain(p2, q1), contain(p1, q2)), 2)
     # The reversed reading only counts when it is a CLEAR match. A weak reversed score
     # (two different cases that share words like "Mills" or "Holdings") must not lift a
     # mismatch into the "unsure" band, or a planted WRONG_NAME would be lost.
@@ -598,19 +610,36 @@ def run_checks(item: CitationItem, db: CaseDB, as_of: str) -> list[Finding]:
     # overruled as of the date
     # (one lookup in the sorted overruled index built at load time)
     for c in db.overruled_as_of(rec["case_id"], as_of):
-        sentence = db.by_id[c["by_case_id"]]["text"][c["sentence_start"]:c["sentence_end"]]
+        later = db.by_id[c["by_case_id"]]["text"]
+        sentence = later[c["sentence_start"]:c["sentence_end"]]
+        # The sentences after it that say which point is overruled (none: only the sentence).
+        scope = later[c["sentence_end"]:c.get("scope_end", c["sentence_end"])].strip()
+        # A "left in force" sentence is no part of the overruled holding: its words (relief,
+        # scope) would inflate the overlap with a brief that relies on the part left alone.
+        held = " ".join([sentence] + [s for s in _scope_sentences(scope)
+                                      if not config.LEFT_IN_FORCE_RE.search(s)])
         # A partial overruling counts as a full one when the brief relies on the overruled
         # holding (word overlap); otherwise the judge decides which part the brief uses.
-        partial = c.get("partial") and holding_overlap(sentence, rec, item) < config.PARTIAL_OVERLAP_MIN
+        partial = c.get("partial") and holding_overlap(held, rec, item) < config.PARTIAL_OVERLAP_MIN
         # other grounds first, then partial ("to the extent"); then strong -> candidate;
         # weak -> a hint for the judge only. Only OVERRULE_CANDIDATE is flagged by code.
         code = ("OVERRULED_OTHER_GROUNDS" if c["other_grounds"]
                 else "OVERRULED_IN_PART" if partial
                 else "OVERRULE_HINT" if c["weak"] else "OVERRULE_CANDIDATE")
-        # Detail = date + the overruling sentence (max 400 chars) for the judge.
+        # Detail = date + the overruling sentence + its scope sentences (capped) for the judge.
         # The span and record_id point at the OVERRULING ruling, for the evidence.
-        out.append(Finding(code, f"decided {c['by_date']}: "
-                           + db.by_id[c["by_case_id"]]["text"][c["sentence_start"]:c["sentence_end"]][:400],
+        detail = f"decided {c['by_date']}: {sentence[:400]}"
+        if scope:
+            # Label the parts, so "on the point addressed here" is not read as the brief's
+            # point: the overruled point is what the next sentences say, and a sentence that
+            # leaves another rule in force keeps that rule good law.
+            parts = _scope_sentences(scope)
+            point = " ".join(s for s in parts if not config.LEFT_IN_FORCE_RE.search(s))
+            left = " ".join(s for s in parts if config.LEFT_IN_FORCE_RE.search(s))
+            detail += (f" || THE OVERRULED POINT (stated right after the overruling): {point}" if point else "")
+            detail += (f" || LEFT IN FORCE, still good law: {left}" if left else "")
+            detail = detail[:config.OVERRULE_DETAIL_MAX]
+        out.append(Finding(code, detail,
                            span=(c["sentence_start"], c["sentence_end"]), record_id=c["by_case_id"]))
     return out
 
@@ -618,7 +647,13 @@ def run_checks(item: CitationItem, db: CaseDB, as_of: str) -> list[Finding]:
 # Words that say nothing about WHICH holding was overruled.
 _HOLDING_STOP = set("that with this from have been were which their there would could should about into "
                     "upon only when where while what such than then them they also hold held holds "
-                    "overrule overruled overrules extent insofar court case cases rule".split())
+                    "overrule overruled overrules extent insofar court case cases rule "
+                    "point addressed here does".split())
+
+
+def _scope_sentences(scope: str) -> list[str]:
+    """Split the scope text (a few sentences after the overruling one) into sentences."""
+    return [scope[a:b] for a, b in sentence_spans(scope)] if scope else []
 
 
 def _content_words(s: str) -> set[str]:

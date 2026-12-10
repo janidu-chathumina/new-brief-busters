@@ -821,9 +821,58 @@ def _ocr_vision(png: bytes) -> str:
     """OCR one image with the vision model (judge.vision_transcribe).
 
     Imported here, not at the top, so the model code is only loaded when it is needed.
+
+    Retries ONCE with a smaller image if the first call fails. Why: Bedrock/Claude vision
+    inputs have practical limits (see config.OCR_VISION_MAX_SIDE), and an unusually large
+    page render can exceed one of them and fail, e.g. with a ValidationException (hidden
+    trap: 2 of 24 exam docs did this; the exact limit hit is not confirmed). Since we do not
+    know for certain which limit a given failing render hits, the retry just shrinks the
+    already-rendered image and tries again: a robust answer whether the cause is pixel size,
+    byte size, or something else about that one render, not only one guessed cause.
     """
     from .judge import vision_transcribe
-    return vision_transcribe(png)
+    try:
+        return vision_transcribe(png)
+    except Exception:
+        smaller = _shrink_for_vision_retry(png)
+        if smaller is None:
+            raise  # already small: a retry would just repeat the same failed request
+        return vision_transcribe(smaller)
+
+
+def _shrink_for_vision_retry(png: bytes) -> bytes | None:
+    """Resample a PNG for one vision-OCR retry, or return None if shrinking would not help.
+
+    Takes: the PNG that failed a vision-model OCR call. Returns: smaller JPEG bytes (its
+    longest side is the smaller of half the original's, or config.OCR_VISION_MAX_SIDE), or
+    None when the image is already at or below config.OCR_VISION_MIN_SIDE on its longest
+    side, where another attempt at a lower size would not leave readable text.
+
+    Works on the already-rendered bytes alone (pymupdf decodes and re-encodes the PNG): no
+    new page render is needed, so this never touches the open PDF document/page objects,
+    which keeps it safe to call from an OCR worker thread. Halving always shrinks the
+    payload even when the pixel dimensions were already under OCR_VISION_MAX_SIDE, so this
+    also helps a byte-size limit, not only a pixel-dimension one.
+    """
+    try:
+        import pymupdf
+        pix = pymupdf.Pixmap(png)
+        if pix.alpha:
+            pix = pymupdf.Pixmap(pix, 0)  # JPEG has no alpha channel
+        longest = max(pix.width, pix.height)
+        target = min(longest // 2, config.OCR_VISION_MAX_SIDE)
+        if target < config.OCR_VISION_MIN_SIDE or target >= longest:
+            return None
+        scale = target / longest
+        w, h = max(1, round(pix.width * scale)), max(1, round(pix.height * scale))
+        # JPEG, not PNG: a noisy scan is several times smaller as JPEG (see _render), and a
+        # PNG re-encode of the shrunk image could still be over the vision model's size limit.
+        return pymupdf.Pixmap(pix, w, h).tobytes("jpg", jpg_quality=80)
+    except Exception as e:
+        # Shrinking must never be the reason a page fails differently than before: give up
+        # the retry quietly and let the original vision-call error stand.
+        log.debug("could not shrink page image for a vision OCR retry: %s", type(e).__name__)
+        return None
 
 
 def _ocr_mock(page_no: int, doc_sha: str) -> str:

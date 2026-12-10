@@ -156,13 +156,15 @@ def test_judge_call_uses_no_tools(monkeypatch):
     assert out.verdict == "CANNOT_VERIFY" and calls == [{}, {}] and usage == (0, 0)
 
 
-def test_short_ruling_parts_are_labelled_by_opinion():
+def test_short_ruling_parts_are_labelled_by_opinion(monkeypatch):
     """A short ruling is shown whole, cut into parts named majority / concurrence / dissent.
 
     The model must know which words are the holding: what only a concurrence or a dissent
     said is not. The majority after a leading concurrence is labelled majority.
+    (Whole-ruling view is off by default, FULL_RULING_CHARS = 0; switched on here.)
     """
     from brief_auditor.casedb import CaseDB
+    monkeypatch.setattr(config, "FULL_RULING_CHARS", 6_000)
     text = ("*218 Justice Roe, concurring in part.\nI would require written notice.\n"
             "OPINION\nWe hold that oral notice is enough.\n"
             "JUSTICE ORWIN, dissenting.\nI would hold that notice must be written.\n")
@@ -176,3 +178,42 @@ def test_short_ruling_parts_are_labelled_by_opinion():
     assert "majority" in got["We hold that oral notice is enough."]
     assert "DISSENT" in got["I would hold that notice must be written."]
     assert parts[0][1] == 0 and parts[-1][2] == len(text)
+
+
+ALT = "Harlow v. Benning, 112 Dun. App. 119 (2019), held that duress makes a contract voidable."
+
+
+def _alt_prompt(tiny_db, brief):
+    items = find_items(doc_of(brief), tiny_db)
+    f = {i.key: run_checks(i, tiny_db, "2020-01-01") for i in items}
+    return judge.build_prompt(items[0], f[items[0].key], tiny_db, "2020-01-01")
+
+
+def test_pinless_alternate_reporter_gets_first_page_note(tiny_db):
+    """No pin + alternate reporter: the prompt says WRONG_PAGE is impossible and the reporter differs."""
+    p = _alt_prompt(tiny_db, ALT)
+    assert "pin: NONE printed" in p and "first page" in p and "WRONG_PAGE is impossible" in p
+    assert "NOT the ruling's primary reporter" in p
+    assert len(p.encode()) < config.PROMPT_MAX_BYTES
+    assert "WRONG_PAGE needs a pin cite" in judge.SYSTEM_PROMPT
+    assert "NOT a reason to doubt" in judge.SYSTEM_PROMPT
+
+
+def test_use_with_pin_gets_no_first_page_note(tiny_db):
+    """A pin printed in the primary reporter: no 'no pin' note and no reporter note."""
+    p = _alt_prompt(tiny_db, "Harlow v. Benning, 412 Dun. Rep. 3d 218, 221 (2019), held duress makes a contract voidable.")
+    assert "NONE printed" not in p and "WRONG_PAGE is impossible" not in p
+    assert "primary reporter" not in p
+    assert "pin: [221]" in p
+
+
+def test_system_prompt_leaves_names_to_the_code_findings():
+    """Brief 19 (529 U.S. 765): the model said WRONG_NAME for a name that only dropped
+    "ex rel. Stevens" although the code said NAME_MATCH, and a correct VERIFIED was lost."""
+    assert "never answer WRONG_NAME" in judge.SYSTEM_PROMPT and "NAME_MATCH" in judge.SYSTEM_PROMPT
+
+
+def test_harmless_ellipsis_is_explained_to_the_model():
+    """Golden brief 18: the model called "no ambiguity … for an agency to resolve" a MISQUOTE
+    because of the ellipsis alone. The finding now says leaving words out is accurate."""
+    assert "NOT a MISQUOTE" in judge._PLAIN["QUOTE_ELLIPSIS"]

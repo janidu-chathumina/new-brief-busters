@@ -547,3 +547,126 @@ def test_no_lines_keeps_textract_text_as_is():
     assert strike_lines(page.get_pixmap(dpi=200).tobytes("png")) == []
     _, blocks, lines = _scan_with_strike()
     assert _textract_text(blocks, []).split("\n") == lines
+
+
+def test_ocr_failure_warning_includes_the_message_not_just_the_type(monkeypatch):
+    """A failed OCR page's warning now carries the exception's message too (capped at 200
+    chars), not just its class name, so a real failure (e.g. a Bedrock ValidationException on
+    one specific page render) is diagnosable from CloudWatch without guessing.
+    """
+    from brief_auditor import extract
+
+    def boom(png, pno, sha):
+        raise RuntimeError("image rejected: too many pixels")
+
+    monkeypatch.setattr(extract, "_ocr", boom)
+    monkeypatch.setattr(config, "OCR_MODE", "textract")
+    doc = extract_brief(make_pdf(), "pdf")  # page 2 is a scan: always queued for OCR
+    assert any("OCR failed on page 2: RuntimeError: image rejected: too many pixels" in w
+               for w in doc.warnings)
+
+
+def _solid_png(w: int, h: int) -> bytes:
+    """A plain grey PNG of the given pixel size, for the vision-retry tests below."""
+    pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, w, h), 0)
+    pix.clear_with(200)
+    return pix.tobytes("png")
+
+
+def test_shrink_for_vision_retry_halves_an_oversized_render():
+    """An oversized page render is shrunk to at most OCR_VISION_MAX_SIDE on its long edge.
+
+    Mirrors the leading hypothesis for the 2 real exam pages where the vision OCR fallback
+    fails: a big physical page or an image-heavy render exceeding Claude vision's practical
+    input limits. A 4000x3200 render must come back capped on the long edge, and strictly
+    smaller in bytes, so a retry with it stands a real chance of succeeding.
+    """
+    from brief_auditor import extract
+    png = _solid_png(4000, 3200)
+    smaller = extract._shrink_for_vision_retry(png)
+    assert smaller is not None
+    pix2 = pymupdf.Pixmap(smaller)
+    assert max(pix2.width, pix2.height) <= config.OCR_VISION_MAX_SIDE
+    assert len(smaller) < len(png)
+
+
+def test_shrink_for_vision_retry_halves_even_when_already_under_the_pixel_cap():
+    """An image already under OCR_VISION_MAX_SIDE is still halved (not left alone).
+
+    Covers the byte-size hypothesis too: a render could be rejected for its payload size
+    even while under the long-edge pixel cap, so shrinking must not stop just because the
+    pixel dimensions already look fine.
+    """
+    from brief_auditor import extract
+    png = _solid_png(1000, 800)
+    smaller = extract._shrink_for_vision_retry(png)
+    assert smaller is not None
+    pix2 = pymupdf.Pixmap(smaller)
+    assert max(pix2.width, pix2.height) < 1000
+
+
+def test_shrink_for_vision_retry_gives_up_on_an_already_small_image():
+    """A small image is left alone: shrinking it further would not leave readable text."""
+    from brief_auditor import extract
+    png = _solid_png(200, 150)
+    assert extract._shrink_for_vision_retry(png) is None
+
+
+def test_ocr_vision_retries_once_with_a_smaller_image_then_succeeds(monkeypatch):
+    """The vision OCR fallback retries ONCE with a shrunk image after the first call fails,
+    and returns the retry's text instead of giving up. This is the fix for the 2 of 24 exam
+    docs where Textract is (expectedly) denied and the vision fallback itself then fails
+    with a ValidationException on an oversized render: without the retry that whole document
+    gets 0 extracted text.
+    """
+    from brief_auditor import extract, judge
+    big_png = _solid_png(4000, 3200)
+    calls = []
+
+    def fake_vision_transcribe(png):
+        calls.append(png)
+        if len(calls) == 1:
+            raise RuntimeError("ValidationException: input image exceeds maximum size")
+        return "Harlow v. Benning, 412 Dun. Rep. 3d 218."
+
+    monkeypatch.setattr(judge, "vision_transcribe", fake_vision_transcribe)
+    text = extract._ocr_vision(big_png)
+    assert text == "Harlow v. Benning, 412 Dun. Rep. 3d 218."
+    assert len(calls) == 2
+    assert len(calls[1]) < len(calls[0])  # the retry really did use a smaller image
+
+
+def test_ocr_vision_gives_up_after_one_retry(monkeypatch):
+    """If the retry also fails, that error is what propagates: only one retry is attempted,
+    so a page that truly cannot be read does not hang the brief trying forever.
+    """
+    from brief_auditor import extract, judge
+    big_png = _solid_png(4000, 3200)
+    calls = []
+
+    def always_fails(png):
+        calls.append(png)
+        raise RuntimeError("ValidationException: still too big")
+
+    monkeypatch.setattr(judge, "vision_transcribe", always_fails)
+    with pytest.raises(RuntimeError, match="still too big"):
+        extract._ocr_vision(big_png)
+    assert len(calls) == 2  # the original attempt plus exactly one retry
+
+
+def test_ocr_vision_does_not_retry_when_the_image_is_already_small(monkeypatch):
+    """A small image's failure is not retried (shrinking further would not help): the
+    original error propagates immediately, with only one call made.
+    """
+    from brief_auditor import extract, judge
+    small_png = _solid_png(200, 150)
+    calls = []
+
+    def fails(png):
+        calls.append(png)
+        raise RuntimeError("some other failure")
+
+    monkeypatch.setattr(judge, "vision_transcribe", fails)
+    with pytest.raises(RuntimeError, match="some other failure"):
+        extract._ocr_vision(small_png)
+    assert len(calls) == 1

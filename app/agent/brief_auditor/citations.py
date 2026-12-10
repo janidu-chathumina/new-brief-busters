@@ -278,7 +278,32 @@ def _context_span(text: str, start: int, after_pins: int, lo: int) -> tuple[int,
     m = _CLAIM_END_RE.search(after)
     # keep the sentence-ending mark, drop the space and the next sentence
     ce = after_pins + (m.end() if m else len(after))
+    # Rule E19: a pointer sentence ("The relief is consistent with X, 81 Dun. App. 423
+    # (2020).") states nothing itself; the next sentence is what the case stands for, unless
+    # that sentence carries its own citation or case name.
+    own = window[ends[-1]:] if ends else window
+    if m and m.start() <= 40 and _POINTER_RE.search(own):
+        nxt = text[ce:ce + 400]
+        n = _CLAIM_END_RE.search(nxt)
+        # the last sentence of the text (a footnote at the page end) has no next capital
+        end = n.end() if n else (len(nxt) if len(nxt) < 400 and nxt.rstrip().endswith((".", "!", "?")) else 0)
+        # a full stop at a line end also ends it: the next footnote starts with its number
+        # ("taken.\n2 See also Meyer v. ..."), not a capital (golden brief 7)
+        nl = re.search(r"[.!?][\"'”’)\]]*[ \t]*\n", nxt)
+        if nl and (not end or nl.end() < end):
+            end = nl.end()
+        sent = nxt[:end]
+        if sent and " v. " not in sent and not _HAS_CITE_RE.search(sent):
+            ce += end
     return cs, ce
+
+
+# A citation's own sentence that only points at the case (rule E19): the pointer words, then
+# the case name (at most 150 chars) up to the citation.
+_POINTER_RE = re.compile(r"\b(?:" + "|".join(map(re.escape, config.POINTER_CUES)) + r")\b.{0,150}$",
+                         re.IGNORECASE | re.DOTALL)
+# Anything that looks like a citation: volume, reporter words, page ("412 Dun. Rep. 3d 218").
+_HAS_CITE_RE = re.compile(r"\b\d{1,4}\s+[A-Z][A-Za-z.]*(?:\s+[A-Za-z0-9.]+){0,3}\s+\d{1,5}\b")
 
 
 # A sentence that goes on about the case just cited ("It reasoned ...", "There, the court
@@ -371,6 +396,34 @@ def _parens_end(text: str, after_pins: int) -> int:
     return end
 
 
+# A page number or other digit run that ends a sentence: "Id. at 553. The point ...".
+_DIGIT_END_RE = re.compile(r"\d[.!?][\"'”’)\]]*\s+[A-Z]")
+_SENT_WORD_RE = re.compile(r"\b([a-z]{3,})[.!?][\"'”’)\]]*\s+[A-Z]")
+
+
+def _quote_is_apart(window: str, close: int) -> bool:
+    """True if something between a quote's closing mark and its citation breaks the tie.
+
+    `window` is the text before the citation, `close` the offset of the quote's closing mark.
+    The quote is NOT tied to the citation when the gap holds (1) a sentence end, where
+    "rel." / "etc." of a case name do not count and a period after a page number does
+    ("Id. at 553. The point ..."), or (2) the quote ended its own sentence (".!?" inside the
+    marks) and a new sentence with its own words follows before the case name ("...”
+    On the operative question, the court stated in Tate v. ..."). A short fragment
+    ("a “real party in interest.” United States ex rel. Eisenstein v. ...") stays tied.
+    """
+    gap = window[close + 1:]
+    if _DIGIT_END_RE.search(gap):
+        return True
+    if any(m.group(1) not in config.QUOTE_NAME_ABBREVIATIONS for m in _SENT_WORD_RE.finditer(gap)):
+        return True
+    lead = gap.lstrip()
+    if window[close - 1:close] in (".", "!", "?") and lead[:1].isupper():
+        head = lead.split(" v. ", 1)[0]
+        return any(w not in config.QUOTE_SIGNAL_WORDS for w in re.findall(r"\b[a-z]{4,}\b", head))
+    return False
+
+
 def _quote_near(text: str, start: int, end: int, floor: int, floor_after: int | None = None) -> str | None:
     """Return the quote that goes with a citation, or None.
 
@@ -403,7 +456,7 @@ def _quote_near(text: str, start: int, end: int, floor: int, floor_after: int | 
     if pos is not None:
         opening, close = pos
         # (a) a sentence end between the closing mark and the citation
-        apart = _SENTENCE_END_RE.search(window[close + 1:])
+        apart = _quote_is_apart(window, close)
         # (b) the quote opens right where the previous citation's lead-in ends
         lm = _LEAD_IN_RE.match(text, floor_after) if floor_after is not None else None
         lead = lm is not None and lm.end() == lo + opening

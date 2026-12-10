@@ -439,3 +439,93 @@ def test_id_after_a_short_form_repeats_the_short_forms_case(tiny_db):
     items = {i.key: i for i in find_items(doc_of(text), tiny_db)}
     assert [u.quote for u in items["440 Dun. Rep. 3d 3"].uses] == [None]
     assert "the conduct is enough." in [u.quote for u in items["412 Dun. Rep. 3d 218"].uses]
+
+
+def test_short_fragment_quote_before_a_name_with_rel_is_attached(tiny_db):
+    """A short quoted fragment directly before "United States ex rel. X v. Y, 1 U.S. 2" is that
+    citation's quote: the "rel." of the name is not a sentence end (golden briefs 18-19)."""
+    from brief_auditor.citations import find_uses
+    t = ("The United States remains a “real party in interest.” United States ex rel. Eisenstein v. "
+         "City of New York, 412 Dun. Rep. 3d 218, 220 (2009).")
+    assert find_uses(doc_of(t), tiny_db)[0].quote == "real party in interest."
+
+
+def test_neighbours_quote_is_not_stolen_after_an_id_or_new_sentence(tiny_db):
+    """A quote that belongs to the citation or Id. before is not taken by the next citation
+    ("Id. at 553." ends a sentence; a quote that ends a paragraph is not this one's)."""
+    from brief_auditor.citations import find_uses
+    q1, q2 = "a right to stop work supports liability", "indemnity is a distinct question here"
+    t = (f"Harlow v. Benning, 412 Dun. Rep. 3d 218, 219 (2019). It said: “{q1}” Id. at 219.\n"
+         f"The point on relief comes from Tallis v. Greenway Holdings, LLC, 96 Dun. App. 310, 312 (2017): “{q2}”")
+    u = find_uses(doc_of(t), tiny_db)
+    assert [x.quote for x in u if x.key.startswith("96")] == [q2]
+    # a complete quote, then a new sentence that leads into the citation
+    t = (f"Use the reference “Paper Lantern 208.”\nOn the operative question, the court stated in "
+         f"Tallis v. Greenway Holdings, LLC, 96 Dun. App. 310, 312 (2017): “{q2}”")
+    assert find_uses(doc_of(t), tiny_db)[0].quote == q2
+
+
+def test_no_phantom_use_from_a_quote_after_a_plain_short_form(tiny_db):
+    """A quote before a full citation never adds a second use for it; only an Id. does."""
+    from brief_auditor.citations import find_uses
+    q = "a landlord who accepts rent waives the breach"
+    t = f"The court held “{q}” See Harlow v. Benning, 412 Dun. Rep. 3d 218, 220."
+    u = find_uses(doc_of(t), tiny_db)
+    assert len(u) == 1 and u[0].quote == q
+
+
+def test_quote_in_a_second_parenthetical_after_the_court_and_year(tiny_db):
+    """"Osei, 401 ... 540, 540 (Dun. Ct. App. 2013) (“...”)": the quote is in the SECOND parenthetical.
+
+    The first one is only court and year. If the search stops there, the real quote is never
+    checked (a true MISQUOTE becomes CANNOT_VERIFY), and an earlier citation's quote must not
+    be borrowed instead (practice briefs 1 and 3).
+    """
+    from brief_auditor.citations import find_uses
+    q = "a landlord who accepts rent waives the breach"
+    t = ("The earlier case held so (“Summary judgment is affirmed”). The point requires little elaboration. "
+         f"See, e.g., Harlow v. Benning, 412 Dun. Rep. 3d 218, 220 (Dun. Ct. App. 2013) (“{q}”).")
+    u = [x for x in find_uses(doc_of(t), tiny_db) if x.key.startswith("412")]
+    assert [x.quote for x in u] == [q]
+
+
+def test_pointer_sentence_takes_the_next_sentence_as_its_proposition(tiny_db):
+    """Golden briefs 2, 6, 7, 8, 11: "The scope of the requested relief is consistent with
+    X, 81 Dun. App. 423 (2020). <the proposition>." The citation's own sentence only points
+    at the case; what the case stands for is the next sentence. Without it the judge read
+    the "Conclusion" before and answered CANNOT_VERIFY on cases the reference VERIFIES."""
+    from brief_auditor.citations import find_uses
+    t = ("Conclusion\nFor these reasons, the appellant asks this Court to reverse the order.\n"
+         "1 The scope of the requested relief is consistent with Harlow v. Benning, 412 Dun. Rep. 3d 218 "
+         "(2020). Confidential price terms may be disclosed within an appropriate protective order. "
+         "Respectfully submitted,")
+    u = find_uses(doc_of(t), tiny_db)[0]
+    assert "Confidential price terms may be disclosed" in u.context
+
+
+def test_pointer_sentence_does_not_take_a_next_sentence_with_its_own_citation(tiny_db):
+    """The next sentence belongs to another case when it carries a citation or a case name."""
+    from brief_auditor.citations import find_uses
+    t = ("The relief is consistent with Harlow v. Benning, 412 Dun. Rep. 3d 218 (2020). "
+         "Oakley v. Tern reached the same result on other facts. ")
+    assert "Oakley" not in find_uses(doc_of(t), tiny_db)[0].context
+
+
+def test_ordinary_citation_sentence_keeps_its_old_context(tiny_db):
+    """A citation that ends a sentence with its own claim does not take the next sentence."""
+    from brief_auditor.citations import find_uses
+    t = ("A landlord who accepts rent waives the breach. Harlow v. Benning, 412 Dun. Rep. 3d 218 (2020). "
+         "The tenant then moved out in March.")
+    assert "moved out" not in find_uses(doc_of(t), tiny_db)[0].context
+
+
+def test_pointer_sentence_followed_by_the_next_numbered_footnote(tiny_db):
+    """Golden brief 7: the proposition is followed by a new line and the next footnote
+    ("taken.\\n2 See also Meyer v. ..."). The line break ends the proposition, so the next
+    footnote's case name must not make the rule drop it."""
+    from brief_auditor.citations import find_uses
+    t = ("1 The scope of the requested relief is consistent with Harlow v. Benning, 412 Dun. Rep. 3d 218 "
+         "(2021). A landowner may seek remainder damages when the award separately identifies the land "
+         "actually taken.\n2 See also Meyer v. Greybank Services, LLC, 408 Dun. Rep. 3d 668, 672 (2022).")
+    u = [x for x in find_uses(doc_of(t), tiny_db) if x.key.startswith("412")][0]
+    assert "remainder damages" in u.context and "Meyer" not in u.context

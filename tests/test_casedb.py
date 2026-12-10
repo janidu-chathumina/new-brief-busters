@@ -521,3 +521,40 @@ def test_long_ruling_without_marks_has_unknown_pages():
     assert not db.pages_known(rec)
     lo, hi = db.page_range(rec)
     assert lo == 218 and hi > 218 + 5
+
+
+_TATE = ("We decide the question on the following ground. We overrule Pritchard v. Cedar River Management, "
+         "407 Dun. Rep. 3d 800, on the point addressed here. A physically feasible use must also be "
+         "reasonably probable before it can affect the valuation. We leave its separate rule concerning "
+         "the scope of relief undisturbed.")
+
+
+def _scope_db(later_text):
+    from brief_auditor.casedb import CaseDB
+    return CaseDB([_rec("old", "Pritchard v. Cedar River Management", "407 Dun. Rep. 3d 800", "2024-01-01"),
+                   _rec("new", "Tate v. Juniper Lane Council", "408 Dun. Rep. 3d 75", "2025-09-09", later_text)])
+
+
+def test_overrule_edge_keeps_scope_sentences_and_left_in_force():
+    """"... on the point addressed here" + "left undisturbed": partial, scope text after the evidence sentence."""
+    db = _scope_db(_TATE)
+    (e,) = db.overruled_index["old"]
+    assert e["left_in_force"] is True and e["partial"] is True
+    assert e["scope_end"] > e["sentence_end"]
+    assert _TATE[e["sentence_start"]:e["sentence_end"]].startswith("We overrule Pritchard")
+    assert _TATE[e["sentence_start"]:e["sentence_end"]].endswith("addressed here.")
+    assert _TATE[:e["scope_end"]].endswith("undisturbed.")
+
+
+def test_plain_one_sentence_overruling_has_no_scope():
+    db = _scope_db("We overrule Pritchard v. Cedar River Management, 407 Dun. Rep. 3d 800.")
+    (e,) = db.overruled_index["old"]
+    assert e["left_in_force"] is False and e["partial"] is False
+    assert e["scope_end"] == e["sentence_end"]
+
+
+def test_ordinary_text_after_an_overruling_is_not_left_in_force():
+    db = _scope_db("We overrule Pritchard v. Cedar River Management, 407 Dun. Rep. 3d 800. "
+                   "The separate action for costs is dismissed. The judgment is reversed.")
+    (e,) = db.overruled_index["old"]
+    assert e["left_in_force"] is False and e["partial"] is False

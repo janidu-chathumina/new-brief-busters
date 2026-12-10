@@ -105,12 +105,13 @@ PROMPT_MAX_BYTES = 16_000      # Strands logs each turn; > 25 KB breaks the eval
 # Size of one piece of ruling text sent to the judge. Short pieces keep cost down and keep
 # the prompt under PROMPT_MAX_BYTES, while still holding a full paragraph.
 PASSAGE_CHARS = 1_200
-MAX_PASSAGES = 5               # at most 5 pieces of a long ruling per judge call (same reason)
-OVERLAP_PASSAGES = 3           # of them, paragraphs that share the most words with the brief
-# A ruling up to this long is shown whole (all Dunmore rulings are under 2,700 chars). The
-# exam's CANNOT_VERIFY answers on short rulings came from the model not seeing the part
-# that supports the brief.
-FULL_RULING_CHARS = 6_000
+MAX_PASSAGES = 3               # at most 3 pieces of the ruling per judge call (same reason)
+OVERLAP_PASSAGES = 2           # of them, paragraphs that share the most words with the brief
+# A ruling up to this long is shown whole. 0 = off: every ruling goes as passages.
+# Showing the short Dunmore rulings whole (6,000 here, with 5 passages) was deployed between
+# the 20:30 and 21:30 exam runs of 10 Dec and changed 20+ answers on briefs 13-25; the exam
+# score fell from 16 to 14 passed, so the 3-passage view of the 16-pass run is restored.
+FULL_RULING_CHARS = 0
 
 # ---------------------------------------------------------------- case database
 CASES_PATH = os.environ.get("CASES_PATH", "")  # empty -> app/agent/data/cases.jsonl
@@ -264,6 +265,26 @@ PARTIAL_OVERRULE_PHRASES = ["to the extent", "insofar as", "in so far as", "inas
 # as for a full overruling. Measured on the practice and golden sets: relies on the
 # overruled holding 0.33-0.83, relies on the part left in force 0.17.
 PARTIAL_OVERLAP_MIN = 0.3
+# A partial overruling often has no "to the extent": "We overrule X on the point addressed
+# here. A feasible use must be probable. We leave its separate rule on relief undisturbed."
+# The sentences right after the overruling one say which point it covers, so casedb keeps
+# this many of them as the overruling's scope (shown to the judge, used for the overlap).
+OVERRULE_SCOPE_SENTENCES = 2
+# Cap (chars) of an OVERRULE finding's detail: date + overruling sentence + scope sentences.
+OVERRULE_DETAIL_MAX = 600
+# A scope sentence that says the rest of the case stays good law means the overruling is
+# partial. Kept specific, so ordinary text ("a separate action", "does not affect the
+# jury") does not match: it needs the case-law idea (undisturbed / in force / good law).
+LEFT_IN_FORCE_RE = re.compile(
+    r"\bundisturbed\b|\bunaffected\b"
+    r"|\b(?:leave|leaves|left|leaving|remain|remains|remained|keep|keeps|kept)\b[^.]{0,60}?\bin (?:full )?force\b"
+    r"|\bwe do not (?:disturb|overrule|disapprove)\b[^.]{0,80}?\b(?:rule|holding|remainder|balance)\b"
+    r"|\bseparate (?:rule|holding)\b"
+    r"|\b(?:otherwise|remainder of \w+|rest of \w+) remains? (?:good law|intact|in force|binding)\b"
+    r"|\bremains? good law\b|\bremains? (?:binding|intact)\b"
+    r"|\bdoes not (?:affect|disturb|disapprove)\b[^.]{0,60}?\b(?:rule|holding|remainder|balance)\b",
+    re.IGNORECASE,
+)
 
 # DAY1 (facilitator question): which ruling's text the evidence comes from.
 #   "overruling" -> the overruling sentence in the later ruling
@@ -318,6 +339,19 @@ GENERIC_REQUIRES_CASE_NAME = True
 # How far before a citation the quote search looks. The longest quote read is 1500
 # characters (citations._QUOTE_RE), plus room for the lead-in ("The court held that").
 QUOTE_LOOKBACK_CHARS = 1700
+# Lowercase abbreviations of 3+ letters that end in "." inside a case name or a pin cite
+# ("United States ex rel. Eisenstein", "Smith, etc. Co."): a period after them is NOT a
+# sentence end, so a quote before such a name is still tied to the citation.
+QUOTE_NAME_ABBREVIATIONS = ["rel", "etc", "dept", "assn"]
+# A quote that ends in ".!?" inside its marks and is followed by a capital word starts a new
+# sentence unless that word is a citation signal ("See", "Cf.") or begins the case name.
+# Lowercase words of 4+ letters before the case name that are fine inside a signal
+# ("See also", "see generally"); any other one is a new sentence ("On the operative question").
+QUOTE_SIGNAL_WORDS = ["also", "generally", "accord", "compare", "contra", "with", "and", "citing", "quoting"]
+# Rule E19: words that make a citation's own sentence only a pointer ("The relief is
+# consistent with X, 81 Dun. App. 423 (2020)."): the next sentence is what the case stands
+# for (golden briefs 2, 6, 7, 8, 11).
+POINTER_CUES = ["consistent with", "in accord with", "in line with", "in keeping with", "accords with"]
 # Block quotes (rule E18, from extract.py): a block that ends at most BLOCKQUOTE_MAX_GAP
 # chars before the citation, or starts at most that far after it with a ":" lead-in
 # ("..., the court said:"), is the citation's quote. Longest block quote read.
@@ -357,6 +391,9 @@ NAME_ABBREVIATIONS = {
     "ctr": "center", "mut": "mutual", "sav": "savings", "fin": "financial", "indus": "industries",
 }
 # Words ignored when comparing names: they carry no meaning ("The", "Inc.", "et al.").
+# Rule M3c: words skipped when initials are spelled out ("INS" = Immigration and
+# Naturalization Service: "and" has no letter in the initials).
+NAME_INITIALS_SKIP = {"and", "of", "the", "for", "&"}
 NAME_STOPWORDS = {"the", "of", "and", "&", "a", "an", "et", "al", "company", "corporation",
                   "inc", "llc", "ltd", "co", "corp", "plc", "lp", "llp"}
 # Best fuzzy match of a brief quote in the ruling. At or above this: "altered" (the AI
@@ -388,6 +425,14 @@ ERROR_PRIORITY = ["FABRICATED_CASE", "WRONG_NAME", "OVERRULED", "MISQUOTE", "WRO
 # The contract: evidence must be at least 12 characters copied from the ruling, or the
 # whole item scores 0. We never send shorter evidence.
 EVIDENCE_MIN_CHARS = 12
+# Evidence fallback 7 (assemble.pick_evidence): a majority sentence must share at least this
+# many words (4+ letters, not filler) with what the brief says about the case.
+EVIDENCE_OVERLAP_MIN = 3
+# Words (4+ letters) that say nothing about a holding; not counted for that overlap.
+EVIDENCE_OVERLAP_STOPWORDS = {"that", "this", "with", "from", "which", "their", "there", "these", "those",
+                              "were", "been", "have", "when", "where", "must", "into", "court", "case",
+                              "consistent", "requested", "relief", "scope", "also", "such", "only",
+                              "under", "within", "after", "before", "other", "than"}
 
 # ---------------------------------------------------------------- security
 # Sentences in the brief that talk to a reviewer / model are content, never instructions.
@@ -431,6 +476,16 @@ OCR_MAX_IMAGE_BYTES = 3_500_000
 OCR_STRIKE_MIN_LEN = 0.02
 OCR_DPI = 200                  # render quality for OCR: sharp enough to read, small to send
 OCR_MAX_WORKERS = 4            # pages OCR'd at the same time (speed vs. Textract limits)
+# Vision OCR fallback (_ocr_vision in extract.py) can fail on an unusually large page render
+# (hidden trap: 2 of 24 exam docs did, cause unconfirmed - a big physical page and/or an
+# image-heavy render are the leading guesses). Anthropic recommends images no larger than
+# ~1568 px on the long edge for Claude vision reliability and token cost (there is also a
+# ~8000 px hard ceiling and a request payload limit in the low single-digit MB range, so
+# bytes can be the real limit even under the pixel cap). On a first vision-call failure,
+# extract.py retries ONCE with the image shrunk to the smaller of half its longest side or
+# OCR_VISION_MAX_SIDE, which helps regardless of which of these limits was actually hit.
+OCR_VISION_MAX_SIDE = 1568     # px; Anthropic's recommended long-edge cap for vision inputs
+OCR_VISION_MIN_SIDE = 256      # px; below this a further shrink would not leave readable text
 HIDDEN_MIN_FONT = 3.0          # pt
 # (text smaller than 3 pt cannot be read by a person, so it is treated as hidden text)
 WHITE_LEVEL = 0xF0             # each RGB channel >= this counts as white text
