@@ -207,7 +207,10 @@ so a code-only VERIFIED becomes CANNOT_VERIFY 0.5. Code-proven errors stay FLAGG
 ## 8. Evidence (assemble.py) - always cut by code
 - VERIFIED / FLAGGED (except FABRICATED_CASE): evidence = the full sentence(s) of the
   ruling's text that cover the best span (the quote span, else the model's
-  support_quote found in the text, else a span from a finding). At least 12 characters.
+  support_quote found in the text, else a span from a finding, else the court's "we
+  hold" sentence, else the first sentence on the pin page, else the majority sentence
+  sharing the most words with the brief's statement, at least EVIDENCE_OVERLAP_MIN).
+  At least 12 characters.
   It is cut with Python slicing from record["text"], so it is word for word.
 - OVERRULED: the sentence of the OVERRULING ruling that overrules it.
 - WRONG_NAME: the caption line (first line) of the cited ruling.

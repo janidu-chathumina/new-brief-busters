@@ -37,11 +37,17 @@ CONTRADICTED_BY = {"MISQUOTE": {"QUOTE_EXACT"}, "WRONG_PAGE": {"PAGE_OK"},
                    "WRONG_NAME": {"NAME_MATCH"}}
 # Findings that mean the brief quoted this case somewhere (any use).
 QUOTE_CODES = {"QUOTE_EXACT", "QUOTE_ALTERED", "QUOTE_NOT_FOUND", "QUOTE_KEYWORD_CHANGE", "QUOTE_ELLIPSIS"}
-# ...unless another use of the same case shows the problem (a case can be cited twice)
-SUPPORTED_BY = {"MISQUOTE": {"QUOTE_ALTERED", "QUOTE_NOT_FOUND", "QUOTE_KEYWORD_CHANGE", "QUOTE_ELLIPSIS",
-                             "ELLIPSIS_DROPS_LIMIT"},
+# ...unless another use of the same case shows the problem (a case can be cited twice).
+# A plain ellipsis (QUOTE_ELLIPSIS) is not support: on an exact quote only an ellipsis that
+# drops a limit is a MISQUOTE (golden brief 8); one that drops "in such a statute" is not
+# (golden brief 18, VERIFIED), and the model flagged that one.
+SUPPORTED_BY = {"MISQUOTE": {"QUOTE_ALTERED", "QUOTE_NOT_FOUND", "QUOTE_KEYWORD_CHANGE", "ELLIPSIS_DROPS_LIMIT"},
                 "WRONG_PAGE": {"PAGE_MISMATCH", "PIN_OUT_OF_RANGE", "SUPPORT_OFF_PIN"},
                 "WRONG_NAME": {"NAME_MISMATCH", "NAME_UNSURE"}}
+# Any doubt about a quote: changed or cut words, not the court's own opinion, or off the pin.
+_QUOTE_DOUBT = {"QUOTE_ALTERED", "QUOTE_NOT_FOUND", "QUOTE_KEYWORD_CHANGE", "QUOTE_ELLIPSIS",
+                "ELLIPSIS_DROPS_LIMIT", "IN_DISSENT", "IN_CONCURRENCE", "SUPPORT_OFF_PIN",
+                "PAGE_MISMATCH", "PIN_OUT_OF_RANGE", "IN_ARGUMENT", "ARGUMENT_REJECTED"}
 
 # Output schema (docs/brief.md). An item with any other field makes the whole output
 # invalid (score 0), so validate_response() checks against these sets.
@@ -123,6 +129,13 @@ def decide(item: CitationItem, f: list[Finding], j: Judgement | None) -> tuple[s
         uses = item.uses if item is not None else []
         if et == "WRONG_PAGE" and not c & {"PAGE_MISMATCH", "PIN_OUT_OF_RANGE", "SUPPORT_OFF_PIN"} \
                 and (not any(u.pins for u in uses) or ("PAGE_UNCHECKED" in c and "PAGE_OK" not in c)):
+            contradicted = True
+        # MISREPRESENTED_HOLDING needs a claim in the brief's own words. When every use only
+        # quotes the majority word for word on the cited page, the brief says what the court
+        # said (golden brief 17, reference VERIFIED; every reference MISREPRESENTED_HOLDING
+        # is a paraphrase with no quote).
+        if (et == "MISREPRESENTED_HOLDING" and uses and all(u.quote for u in uses)
+                and "QUOTE_EXACT" in c and not c & _QUOTE_DOUBT):
             contradicted = True
         if conf < config.FLAG_MIN_CONF or contradicted:
             # model unsure or contradicted: fall back to what code can prove
@@ -225,9 +238,14 @@ def pick_evidence(verdict: str, et: str | None, item: CitationItem, f: list[Find
             if len(line.strip()) >= config.EVIDENCE_MIN_CHARS:
                 return line.strip()
     if j and j.support_quote:
-        sp = _find_norm(db, rec, j.support_quote)
-        if sp:
-            return _sentence(db, rec, sp)
+        # The model sometimes joins two phrases with "..." (or copies brief words in front):
+        # try the whole quote, then each unbroken piece, longest first. Every piece is still
+        # looked up in the ruling, so the evidence stays a verbatim cut.
+        pieces = [j.support_quote] + sorted(re.split(r"\.{3}|…", j.support_quote), key=len, reverse=True)
+        for piece in pieces:
+            sp = _find_norm(db, rec, piece)
+            if sp:
+                return _sentence(db, rec, sp)
         # The model often copies its passage with small changes (a word dropped, spelling).
         # Then the closest passage, if it is nearly the same, is still the support: without
         # it a right VERIFIED with no quote in the brief lost its evidence and became
@@ -261,7 +279,20 @@ def pick_evidence(verdict: str, et: str | None, item: CitationItem, f: list[Find
             s, e = sents.at(ps[0] + 1)
             if e - s >= config.EVIDENCE_MIN_CHARS:
                 return text[s:e]
-    return None
+    # 7. The majority sentence that shares the most words with what the brief says about the
+    # case. Why: a citation with no quote and no pin ("consistent with X, 81 Dun. App. 423
+    # (2020). <proposition>.") had no evidence at all, so a correct model VERIFIED was lost
+    # at the evidence gate (golden briefs 2, 6, 8). Still a verbatim slice of the ruling.
+    said = set(re.findall(r"[a-z]{4,}", " ".join(u.context or "" for u in item.uses).lower())) - config.EVIDENCE_OVERLAP_STOPWORDS
+    best, best_n = None, config.EVIDENCE_OVERLAP_MIN - 1
+    for s, e in db.sentences(rec).spans:
+        if e - s < config.EVIDENCE_MIN_CHARS or db.opinion_kind(rec, s) != "majority":
+            continue
+        n = len(said & set(re.findall(r"[a-z]{4,}", text[s:e].lower())))
+        if n > best_n:
+            best, best_n = (s, e), n
+    return text[best[0]:best[1]] if best else None
+
 
 
 def support_page_check(item: CitationItem, f: list[Finding], j: Judgement | None, db: CaseDB) -> Finding | None:
@@ -354,7 +385,7 @@ def _leaks(value: str, sents: list[str], tokens: set[str]) -> bool:
 # ------------------------------------------------------------------ build
 def build_response(items: list[CitationItem], findings: dict[str, list[Finding]],
                    judgements: dict[str, Judgement | None], db: CaseDB, as_of: str,
-                   doc: BriefDoc, security=None) -> dict:
+                   doc: BriefDoc, security=None, diagnostics: dict | None = None) -> dict:
     """Build the final response: {"items": [...], "summary": "..."}.
 
     Takes all citations, findings and judgements (by citation key), the database, the
@@ -366,6 +397,13 @@ def build_response(items: list[CitationItem], findings: dict[str, list[Finding]]
     so brief text (and any injection) can never reach it.
     `security` is the pipeline's SecurityReport; its sentences and tokens are added to
     what planted(doc) finds, so the scan is shared. None means planted(doc) alone.
+    `diagnostics`, if given, is an optional log-only side channel (never part of the
+    returned dict, never sent to a caller): for every item that reaches the evidence
+    gate below, `diagnostics[it.key]` is filled with what decide() returned BEFORE the
+    evidence gate and whether the gate is what forced the final CANNOT_VERIFY. This lets
+    the pipeline tell apart a genuine judge CANNOT_VERIFY from one the evidence gate
+    created, without changing any verdict, scoring or normalization rule here. Existing
+    callers that omit it (the default, None) see no change in behaviour.
     """
     sents, tokens = planted(doc)
     if security is not None:
@@ -394,8 +432,22 @@ def build_response(items: list[CitationItem], findings: dict[str, list[Finding]]
             if len(ev) < config.EVIDENCE_MIN_CHARS or not src_ok or _leaks(ev, [], tokens):  # tokens only: rulings may share words with brief sentences
                 ev = None
         # VERIFIED or FLAGGED needs evidence (positive proof). Without it, abstain.
-        # Exception, with no ruling to quote: FABRICATED_CASE.
-        if v != "CANNOT_VERIFY" and et != "FABRICATED_CASE" and not ev:
+        # FABRICATED_CASE is the exception: there is no ruling to quote.
+        gate_triggered = v != "CANNOT_VERIFY" and et != "FABRICATED_CASE" and not ev
+        if diagnostics is not None:
+            # Log-only: the verdict policy's answer BEFORE this gate, plus whether the
+            # judge ran and what it said, plus whether the gate is about to downgrade it.
+            # None of this is written into `entry` / `out` below, so it never reaches resp.
+            j = judgements.get(it.key)
+            diagnostics[it.key] = {
+                "pre_evidence_verdict": v,
+                "pre_evidence_error_type": et,
+                "pre_evidence_conf": conf,
+                "had_judgement": j is not None,
+                "judgement_verdict": j.verdict if j is not None else None,
+                "evidence_gate_triggered": gate_triggered,
+            }
+        if gate_triggered:
             v, et, conf = "CANNOT_VERIFY", None, min(conf, 0.5)
         # Build the item with only the allowed fields (an extra field = invalid output).
         entry = {"key": it.key, "verdict": v, "error_type": et if v == "FLAGGED" else None}

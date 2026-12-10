@@ -24,7 +24,7 @@ from urllib.parse import urlsplit
 from . import config, security
 from .assemble import abstain, all_cannot_verify, build_response, validate_response
 from .casedb import get_db
-from .checks import run_checks
+from .checks import codes, run_checks
 from .citations import find_items
 from .datatypes import Finding
 from .extract import extract_brief
@@ -94,6 +94,62 @@ def reconcile_with_gateway(items, db, stats: dict) -> None:
                     it.record = rec
         elif it.record is not None:
             log.warning("gateway found no record for %s but the local index did; keeping local", it.key)
+
+
+def _cannot_verify_breakdown(resp: dict, findings: dict, items, diagnostics: dict) -> dict:
+    """Classify every CANNOT_VERIFY item in `resp` by which pipeline mechanism produced it.
+
+    Log-only diagnostic: the caller puts the result in `stats`, never in the response.
+    Takes the assembled response, the code findings (by key), the citation items (for each
+    item's database record, to split the count by record source) and the `diagnostics` dict
+    build_response() filled in (pre-evidence-gate verdict, whether the judge ran and what it
+    said, and whether the evidence gate triggered).
+
+    Why three mechanisms, checked in this order (a CANNOT_VERIFY item can only match one):
+    1. "not_found_or_unavailable": the citation never had ruling text to judge (judge_items()
+       excludes NOT_FOUND / UNAVAILABLE items from the AI judge entirely; decide() answers
+       from the item alone). Code findings alone decide this, so it is checked first.
+    2. "judge_uncertain": the AI judge ran on this citation and itself answered CANNOT_VERIFY.
+    3. "evidence_gate": decide() picked VERIFIED or FLAGGED, but build_response() could not
+       find the judge's support quote (or a code-found quote span) verbatim in the ruling
+       text, so it was forced down to CANNOT_VERIFY.
+    "other" is a residual bucket for a CANNOT_VERIFY that is none of the above: usually no
+    judgement at all (the judge call timed out, failed, or the deadline was reached before it
+    started), with a code-only verdict of CANNOT_VERIFY; or the judge answered VERIFIED/FLAGGED
+    but decide()'s own confidence or contradicted-by-code rules downgraded it before the
+    evidence gate ever ran. This is a separate failure mode from mechanisms 1-3 and is kept
+    visible rather than folded into one of them.
+    """
+    rec_by_key = {it.key: it.record for it in items}
+    mech_keys = ("mechanism_1_not_found_or_unavailable", "mechanism_2_judge_uncertain",
+                "mechanism_3_evidence_gate", "other")
+    totals = {k: 0 for k in mech_keys}
+    by_source: dict[str, dict[str, int]] = {}
+    n = 0
+    for x in resp.get("items", []):
+        if x.get("verdict") != "CANNOT_VERIFY":
+            continue
+        n += 1
+        key = x["key"]
+        c = codes(findings.get(key, []))
+        diag = diagnostics.get(key) or {}
+        if c & {"NOT_FOUND", "UNAVAILABLE"}:
+            mech = "mechanism_1_not_found_or_unavailable"
+        elif diag.get("evidence_gate_triggered"):
+            mech = "mechanism_3_evidence_gate"
+        elif diag.get("had_judgement") and diag.get("judgement_verdict") == "CANNOT_VERIFY":
+            mech = "mechanism_2_judge_uncertain"
+        else:
+            mech = "other"
+        totals[mech] += 1
+        rec = rec_by_key.get(key)
+        # Record source: the case_id prefix before the first "-" (e.g. "dn", "cc", "us"),
+        # or "none" when there is no record at all (should not happen for CANNOT_VERIFY,
+        # since a missing record is FABRICATED_CASE, not CANNOT_VERIFY; kept for safety).
+        source = (rec.get("case_id") or "").split("-", 1)[0] or "none" if rec else "none"
+        by_source.setdefault(source, {k: 0 for k in mech_keys})
+        by_source[source][mech] += 1
+    return {"total_cannot_verify": n, **totals, "by_record_source": by_source}
 
 
 def audit_with_stats(request: dict) -> tuple[dict, dict]:
@@ -204,8 +260,15 @@ def audit_with_stats(request: dict) -> tuple[dict, dict]:
 
         # Step 7: verdict rules, evidence cut by code, security scrub.
         s = time.monotonic()
-        resp = build_response(items, findings, judgements, db, as_of, doc, security=sec)
+        cv_diagnostics: dict = {}
+        resp = build_response(items, findings, judgements, db, as_of, doc, security=sec,
+                              diagnostics=cv_diagnostics)
         stage("assemble", s)
+        # Log-only diagnostic (never part of resp): why each CANNOT_VERIFY item ended up
+        # that way. Computed from the response build_response() just returned, before the
+        # shape-validation fallback below (which is rare and would otherwise turn unrelated
+        # VERIFIED/FLAGGED items into CANNOT_VERIFY too, muddying the breakdown).
+        stats["cannot_verify_breakdown"] = _cannot_verify_breakdown(resp, findings, items, cv_diagnostics)
 
         # Last guard: a response with the wrong shape fails the whole run (score 0).
         errs = validate_response(resp)
@@ -221,7 +284,8 @@ def audit_with_stats(request: dict) -> tuple[dict, dict]:
         # One JSON log line per request: total time, item count, stage times, LLM calls
         # and Gateway status ("ok" means the Architecture tool call worked).
         log.info(json.dumps({"event": "audit_done", **{k: stats[k] for k in ("total", "items", "stages")},
-                             "llm_calls": stats.get("llm_calls", 0), "gateway": stats.get("gateway")}))
+                             "llm_calls": stats.get("llm_calls", 0), "gateway": stats.get("gateway"),
+                             "cannot_verify_breakdown": stats.get("cannot_verify_breakdown")}))
         return resp, stats
     except Exception as e:
         # Any failure (fetch, extraction, database load ...): log it and abstain, so the
@@ -269,7 +333,7 @@ def audit(request: dict) -> dict:
         try:
             summary = {k: stats.get(k) for k in ("total", "items", "llm_calls", "gateway", "gateway_calls", "gateway_error", "ocr_pages", "page_words",
                                                   "warnings", "error", "security", "stages", "diag",
-                                                  "escalations")}
+                                                  "cannot_verify_breakdown", "escalations")}
             line = json.dumps({"event": "exchange_response", "request_id": rid, "stats": summary,
                                "response": resp}, ensure_ascii=False)
             # CloudWatch keeps up to 256 KB per event; a bigger response is cut (still marked).

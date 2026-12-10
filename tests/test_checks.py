@@ -204,6 +204,32 @@ def test_second_use_wrong_name(tiny_db):
     assert "NAME_MISMATCH" in codes(f) and code_verdict(f)[1] == "WRONG_NAME"
 
 
+# ---- rule M3c: a party may be printed as its initials ("INS v. St. Cyr")
+def test_rule_M3c_initials_match_the_spelled_out_party():
+    """Real rulings are cited by agency initials: "INS v. St. Cyr", "EPA v. ...".
+
+    Before, "INS" shared no word with "Immigration and Naturalization Service", the name
+    scored 0.0 and a correct VERIFIED was lowered to CANNOT_VERIFY (brief 18, 533 U.S. 289).
+    """
+    db = "Immigration and Naturalization Service v. St. Cyr"
+    assert name_compare("INS v. St. Cyr", db)[0] >= 0.8
+    assert name_compare("I.N.S. v. St. Cyr", db)[0] >= 0.8
+    assert name_compare("St. Cyr v. INS", db)[0] >= 0.8                    # reversed order too
+    assert name_compare("Immigration and Naturalization Service v. St. Cyr", "INS v. St. Cyr")[0] >= 0.8
+    assert name_compare("EPA v. EME Homer City Generation, L.P.",
+                        "Environmental Protection Agency v. EME Homer City Generation, L.P.")[0] >= 0.8
+    assert name_compare("U.S. v. Lopez", "United States v. Lopez")[0] >= 0.8
+
+
+def test_rule_M3c_wrong_initials_stay_a_mismatch():
+    """Initials only help when they really spell the other name: a wrong agency is WRONG_NAME."""
+    db = "Immigration and Naturalization Service v. St. Cyr"
+    assert name_compare("FCC v. St. Cyr", db)[0] <= config.NAME_MISMATCH_MAX
+    assert name_compare("INS v. Prescott", db)[0] <= config.NAME_MISMATCH_MAX
+    # ordinary short forms are unchanged ("Ins. Co." is Insurance, not initials)
+    assert name_compare("Hartford Ins. Co. v. Smith", "Hartford Insurance Company v. Smith")[0] >= 0.8
+
+
 # ---- rule M3: a brief may print the two parties in the other order
 def test_rule_M3_name_compare_same_and_reversed_order():
     """Same order scores 1.0; swapped order is still a match but a little less sure (0.9).
@@ -539,6 +565,16 @@ def test_names_with_initials_curly_apostrophes_and_one_letter_typos():
     assert name_compare("F.T.C. v. Smith", "Federal Deposit Insurance Corp. v. Smith")[0] == 0.0
 
 
+def test_one_changed_consonant_is_a_different_name():
+    """A planted wrong name often changes one letter: "Florida v. Melton" for "Florida v.
+    Mellon" (golden brief 20 expects WRONG_NAME). Only a vowel swapped for a vowel is a
+    spelling variant ("Ziglar"/"Zigler"); a changed consonant is another name."""
+    assert name_compare("Florida v. Melton", "Florida v. Mellon")[0] <= config.NAME_MISMATCH_MAX
+    assert name_compare("Harlow v. Benning", "Harlow v. Henning")[0] <= config.NAME_MISMATCH_MAX
+    assert name_compare("Rios v. Ziglar", "Rios v. Zigler")[0] == 1.0
+    assert name_compare("Petersen v. Haines", "Peterson v. Haines")[0] == 1.0
+
+
 def test_quote_without_internal_quote_marks_and_other_spelling_is_exact():
     """The brief drops the ruling's internal quote marks ("internal quotes omitted") and
     spells "requestor" for "requester": the same words, so QUOTE_EXACT, not a MISQUOTE
@@ -648,3 +684,48 @@ def test_british_double_l_is_not_a_change(tiny_db):
     from brief_auditor.checks import _canon
     assert _canon("imperilled") == _canon("imperiled") == "imperiled"
     assert _canon("called") == "called" and _canon("filled") == "filled"
+_TATE = ("We decide the question on the following ground. We overrule Pritchard v. Cedar River Management, "
+         "407 Dun. Rep. 3d 800, on the point addressed here. A physically feasible use must also be "
+         "reasonably probable before it can affect the valuation. We leave its separate rule concerning "
+         "the scope of relief undisturbed.")
+
+
+def _pritchard_db(later_text=_TATE):
+    from brief_auditor.casedb import CaseDB
+    rec = lambda i, n, c, d, t: {"case_id": i, "case_name": n, "citations": [c], "court": "Supreme Court of Dunmore",
+                                 "date_filed": d, "text_status": "available", "text": t}
+    return CaseDB([rec("old", "Pritchard v. Cedar River Management", "407 Dun. Rep. 3d 800", "2024-01-01", "*800 Old."),
+                   rec("new", "Tate v. Juniper Lane Council", "408 Dun. Rep. 3d 75", "2025-09-09", later_text)])
+
+
+def test_overruling_with_left_in_force_scope_on_another_point_goes_to_the_judge():
+    db = _pritchard_db()
+    it = item(db, "A landowner may seek remainder damages when the award separately identifies the land "
+                  "actually taken. Pritchard v. Cedar River Management, 407 Dun. Rep. 3d 800 (2024).")
+    f = run_checks(it, db, "2026-01-01")
+    c = codes(f)
+    assert "OVERRULED_IN_PART" in c and "OVERRULE_CANDIDATE" not in c
+    assert code_verdict(f)[1] != "OVERRULED"
+    detail = next(x.detail for x in f if x.code == "OVERRULED_IN_PART")
+    # scope sentences reach the judge, within the cap
+    assert "physically feasible" in detail and "undisturbed" in detail
+    assert len(detail) <= config.OVERRULE_DETAIL_MAX
+    # the parts are labelled, so "the point addressed here" is not read as the brief's point
+    assert "THE OVERRULED POINT" in detail and "LEFT IN FORCE" in detail
+    assert detail.index("physically feasible") < detail.index("LEFT IN FORCE") < detail.index("undisturbed")
+
+
+def test_overruling_with_left_in_force_scope_on_the_overruled_point_is_flagged():
+    db = _pritchard_db()
+    it = item(db, "A physically feasible use must be reasonably probable before it can affect the valuation. "
+                  "Pritchard v. Cedar River Management, 407 Dun. Rep. 3d 800 (2024).")
+    f = run_checks(it, db, "2026-01-01")
+    assert "OVERRULE_CANDIDATE" in codes(f) and code_verdict(f)[1] == "OVERRULED"
+
+
+def test_plain_one_sentence_overruling_is_unchanged():
+    db = _pritchard_db("We overrule Pritchard v. Cedar River Management, 407 Dun. Rep. 3d 800.")
+    it = item(db, "Remainder damages need a separate award. Pritchard v. Cedar River Management, 407 Dun. Rep. 3d 800 (2024).")
+    f = run_checks(it, db, "2026-01-01")
+    assert "OVERRULE_CANDIDATE" in codes(f)
+    assert next(x.detail for x in f if x.code == "OVERRULE_CANDIDATE").startswith("decided 2025-09-09: We overrule")

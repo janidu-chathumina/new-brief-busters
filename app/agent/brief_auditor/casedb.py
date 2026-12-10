@@ -580,6 +580,13 @@ def build_overrule_map(db: CaseDB) -> dict[str, list[dict]]:
             og = any(p in sent for p in config.OTHER_GROUNDS_PHRASES)
             # "to the extent ... it is overruled": only part of the case; the judge decides.
             partial = any(p in sent for p in config.PARTIAL_OVERRULE_PHRASES)
+            # The next sentences say which point is overruled ("... on the point addressed
+            # here. ... We leave its separate rule undisturbed."): keep their end offset and
+            # whether they leave the rest of the case in force (then the overruling is partial).
+            nxt = sents.spans[i + 1:i + 1 + config.OVERRULE_SCOPE_SENTENCES]
+            scope_end = nxt[-1][1] if nxt else e
+            left_in_force = any(config.LEFT_IN_FORCE_RE.search(text[ns:ne]) for ns, ne in nxt)
+            partial = partial or left_in_force
             for cid in targets:
                 if cid == r["case_id"]:
                     continue  # a ruling does not overrule itself
@@ -590,7 +597,8 @@ def build_overrule_map(db: CaseDB) -> dict[str, list[dict]]:
                 out.setdefault(cid, []).append({
                     "by_case_id": r["case_id"], "by_date": r.get("date_filed", ""),
                     "sentence_start": s, "sentence_end": e, "phrase": phrase,
-                    "other_grounds": og, "partial": partial, "weak": weak})
+                    "other_grounds": og, "partial": partial, "weak": weak,
+                    "scope_end": scope_end, "left_in_force": left_in_force})
     for cid, edges in out.items():
         # A weak edge is redundant when the same ruling also has a strong edge to the same case.
         strong_by = {e["by_case_id"] for e in edges if not e["weak"]}

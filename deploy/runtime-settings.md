@@ -26,7 +26,7 @@ Put these in the runtime's `envVars` list (an `environment` block is dropped by 
 | `UNIFIED_TRACES_DESTINATION_ENABLED` | `true` |
 | `LLM_PROVIDER` | `bedrock` (default) or `tr` (TR hosted Anthropic models). With `tr`: set `TR_TOKEN_API` (or `ANTHROPIC_TOKEN_API`) and `WORKSPACE_ID`, set `MODEL_ID` to an Anthropic API ID (default `claude-haiku-4-5`), install `strands-agents[anthropic]`, and set `SSL_CERT_FILE` if the corporate CA is needed |
 | `MODEL_ID` | `global.anthropic.claude-haiku-4-5-20251001-v1:0` (or the model the facilitators allow) |
-| `ESCALATE_MODEL_ID` | empty (off), or a Sonnet ID if the eval shows it helps |
+| `ESCALATE_MODEL_ID` | `global.anthropic.claude-sonnet-4-6` (set in `agentcore/agentcore.json`): a Haiku answer under `ESCALATE_BELOW` (0.70) is asked again of Sonnet. On the 20 golden briefs it added 4 correct items for about 5% more input tokens. Empty turns it off |
 | `CASES_URL` | `<LeaderboardUrl>/practice/brief-auditor/case-database/cases.jsonl` (fallback if the bundled file is missing) |
 | `OCR_MODE` | `textract` (falls back to the vision model by itself) |
 | `JUDGE_MODE` | `real` |
