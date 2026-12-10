@@ -187,6 +187,18 @@ def audit_with_stats(request: dict) -> tuple[dict, dict]:
         s = time.monotonic()
         judgements = judge_items(items, findings, db, as_of, deadline, stats)
         stage("judge", s)
+        # Per item, for the exam logs: the code finding codes and the judge's own verdict
+        # (before the verdict rules). Codes and labels only, no brief or ruling text.
+        # Why: the logs then show WHY an item ended CANNOT_VERIFY (a code fact that
+        # overruled the judge, or an unsure judge), without the brief itself.
+        try:
+            stats["diag"] = {it.key: {"codes": sorted({f.code for f in findings.get(it.key, [])}),
+                                      "judge": ([judgements[it.key].verdict, judgements[it.key].error_type,
+                                                 round(float(judgements[it.key].confidence), 2)]
+                                                if judgements.get(it.key) else None)}
+                             for it in items}
+        except Exception:
+            pass
 
         # Step 7: verdict rules, evidence cut by code, security scrub.
         s = time.monotonic()
@@ -254,7 +266,7 @@ def audit(request: dict) -> dict:
     if config.LOG_EXCHANGES:
         try:
             summary = {k: stats.get(k) for k in ("total", "items", "llm_calls", "gateway", "gateway_calls", "gateway_error", "ocr_pages", "page_words",
-                                                  "warnings", "error", "security", "stages")}
+                                                  "warnings", "error", "security", "stages", "diag")}
             line = json.dumps({"event": "exchange_response", "request_id": rid, "stats": summary,
                                "response": resp}, ensure_ascii=False)
             # CloudWatch keeps up to 256 KB per event; a bigger response is cut (still marked).

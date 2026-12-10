@@ -726,14 +726,95 @@ def _ocr(png: bytes, page_no: int, doc_sha: str) -> str:
 def _ocr_textract(png: bytes) -> str:
     """OCR one image with Amazon Textract (detect_document_text, a quick one-shot call).
 
-    Returns: the LINE blocks, one per line, in Textract's reading order.
+    Returns: the LINE blocks, one per line, in Textract's reading order, without the
+    words that are struck through (see _textract_text).
     Why Textract first: it is made for printed documents, is fast and cheap, and
     `textract:*` is allowed in the event's policy.
     """
     import boto3
     client = boto3.client("textract", region_name=config.AWS_REGION)
     resp = client.detect_document_text(Document={"Bytes": png})
-    return "\n".join(b["Text"] for b in resp.get("Blocks", []) if b.get("BlockType") == "LINE")
+    try:
+        strikes = strike_lines(png)
+    except Exception as e:  # a strike check problem must not lose the page text
+        log.warning("strike-line check failed: %s", type(e).__name__)
+        strikes = []
+    return _textract_text(resp.get("Blocks", []), strikes)
+
+
+def _textract_text(blocks: list[dict], strikes: list[tuple[float, float, float]]) -> str:
+    """Join Textract LINE blocks into text, leaving out struck-through words.
+
+    Takes: the Textract blocks and the strike lines of the image (strike_lines).
+    A word is struck when a strike line runs through its middle band (30-75% of the word's
+    height, so an underline below the letters does not count) over at least half its width.
+    Why: struck text has been deleted from the brief and its citations must be ignored (the
+    contract; each extra item costs 0.5). In a text PDF the reader drops it; in a scan
+    OCR reads struck words like any others (exam brief 22: a whole struck citation).
+    """
+    words = {b["Id"]: b for b in blocks if b.get("BlockType") == "WORD"}
+
+    def struck(w: dict) -> bool:
+        bb = w.get("Geometry", {}).get("BoundingBox") or {}
+        left, top, wd, ht = (bb.get(k, 0.0) for k in ("Left", "Top", "Width", "Height"))
+        if wd <= 0 or ht <= 0:
+            return False
+        for y, x0, x1 in strikes:
+            if top + 0.30 * ht <= y <= top + 0.75 * ht and min(x1, left + wd) - max(x0, left) >= 0.5 * wd:
+                return True
+        return False
+
+    out = []
+    for b in blocks:
+        if b.get("BlockType") != "LINE":
+            continue
+        ids = [i for r in b.get("Relationships", []) if r.get("Type") == "CHILD" for i in r.get("Ids", [])]
+        if not strikes or not ids or not all(i in words for i in ids):
+            out.append(b.get("Text", ""))
+            continue
+        kept = [words[i].get("Text", "") for i in ids if not struck(words[i])]
+        if kept:
+            out.append(" ".join(kept))
+    return "\n".join(out)
+
+
+def strike_lines(img: bytes) -> list[tuple[float, float, float]]:
+    """Find long thin horizontal dark lines in a page image: (y, x0, x1), 0..1 of the image.
+
+    How: the grey image becomes one byte per pixel, "#" for dark and "." for light, and a
+    regular expression finds runs of dark pixels at least OCR_STRIKE_MIN_LEN of the width
+    long in each row (C speed: about 0.2 s for a 1700 x 2200 page, no numpy needed).
+    Rows next to each other with overlapping runs are one line (a line is 2-6 px thick).
+    Letters alone never make such a long dark run; a strike line through words, an
+    underline or a table rule does. _textract_text tells them apart by the word boxes.
+    """
+    import pymupdf
+    pix = pymupdf.Pixmap(img)
+    if pix.alpha:
+        pix = pymupdf.Pixmap(pix, 0)  # drop the alpha channel
+    if pix.n != 1:
+        pix = pymupdf.Pixmap(pymupdf.csGRAY, pix)
+    w, h, stride = pix.width, pix.height, pix.stride
+    if not w or not h:
+        return []
+    marks = pix.samples.translate(_DARK_TABLE)
+    pat = re.compile(rb"#{%d,}" % max(8, int(w * config.OCR_STRIKE_MIN_LEN)))
+    groups: list[list[int]] = []  # [first row, last row, x0, x1]
+    for y in range(h):
+        row = marks[y * stride: y * stride + w]
+        for m in pat.finditer(row):
+            for g in groups:
+                if y - g[1] <= 2 and m.start() < g[3] and m.end() > g[2]:
+                    g[1], g[2], g[3] = y, min(g[2], m.start()), max(g[3], m.end())
+                    break
+            else:
+                groups.append([y, y, m.start(), m.end()])
+    # A group taller than 1.5% of the page is a dark box or picture, not a line.
+    return [((g[0] + g[1]) / 2 / h, g[2] / w, g[3] / w) for g in groups if g[1] - g[0] <= 0.015 * h]
+
+
+# Grey value -> b"#" (dark, under 128) or b"." (light), for bytes.translate in strike_lines.
+_DARK_TABLE = bytes(35 if v < 128 else 46 for v in range(256))
 
 
 def _ocr_vision(png: bytes) -> str:

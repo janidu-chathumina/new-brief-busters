@@ -600,7 +600,13 @@ def _id_uses(text: str, uses: list[CitationUse]) -> list[CitationUse]:
         if quote is None:
             window = text[u.end:m.start()]
             pos = _quote_backwards(window)
-            if pos and not _SENTENCE_END_RE.search(window[pos[1] + 1:]):
+            # Between the quote and this Id.: a full sentence (the "I" of "Id." is
+            # included, so "parties. Id." counts as a sentence end), or another Id. that
+            # the quote belongs to ("“...” Id. at 547, 550. More text. Id.;"). Then the
+            # quote is not this Id.'s. Before, it was, and its other copy in the syllabus
+            # gave a false WRONG_PAGE (exam brief 34, Potter).
+            gap = text[u.end + pos[1] + 1:m.start() + 1] if pos else ""
+            if pos and not _SENTENCE_END_RE.search(gap) and not _ID_RE.search(gap[:-1]):
                 quote = re.sub(r"\s+", " ", window[pos[0] + 1:pos[1]]).strip()
         if not quote:
             continue

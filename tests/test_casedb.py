@@ -495,3 +495,29 @@ def test_opinion_spans_ruling_printed_twice():
     assert db.opinion_kind(rec, text.index("I disagree")) == "dissent"
     assert db.opinion_kind(rec, text.index("void, again")) == "majority"
     assert db.opinion_kind(rec, text.index("Third copy")) == "majority"
+
+
+def test_page_marks_of_a_parallel_reporter():
+    """Marks that count the parallel reporter's pages are read against that reporter.
+
+    647 A.2d 454 is marked with the pages of 138 N.J. 2 (*6, *7 ...). Read against A.2d,
+    every mark was dropped and a right pin looked out of range (a false hard error).
+    """
+    from brief_auditor.casedb import CaseDB
+    text = "COX v. SEARS\n" + "".join(f"*{n} Page {n} text of the ruling. " for n in range(6, 12))
+    db = CaseDB([{"case_id": "x", "case_name": "Cox v. Sears", "citations": ["647 A.2d 454", "138 N.J. 2"],
+                  "court": "Supreme Court of New Jersey", "date_filed": "1994-09-15",
+                  "text_status": "available", "text": text}])
+    rec = db.records[0]
+    assert db.marker_cite(rec) == "138 N.J. 2"
+    assert db.is_primary_reporter(rec, "N.J.") and not db.is_primary_reporter(rec, "A.2d")
+    assert db.page_range(rec) == (2, 11) and db.pages_known(rec)
+
+
+def test_long_ruling_without_marks_has_unknown_pages():
+    """No page marks in a long real ruling: pages are unknown and the range is a generous guess."""
+    db = _db_with_text("A long ruling with no page marks. " * 400)
+    rec = db.records[0]
+    assert not db.pages_known(rec)
+    lo, hi = db.page_range(rec)
+    assert lo == 218 and hi > 218 + 5

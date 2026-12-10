@@ -463,3 +463,65 @@ def test_majority_after_a_leading_concurrence_is_the_holding():
                   "Harlow v. Benning, 412 Dun. Rep. 3d 218, 218.")
     f = run_checks(it, db, "2020-01-01")
     assert "IN_CONCURRENCE" not in codes(f) and "IN_DISSENT" not in codes(f)
+
+
+def _no_name_db():
+    """A real-style record with an empty case_name; the caption holds the parties."""
+    from brief_auditor.casedb import CaseDB
+    text = ("656 F.2d 564\n    CARPET, LINOLEUM AND RESILIENT TILE LAYERS, LOCAL UNION NO. 419, Plaintiff-Appellant,\n"
+            "v.\n    BROWN, Defendant-Appellee.\n\nThe union sued for the unpaid wages under the agreement.\n")
+    return CaseDB([{"case_id": "n", "case_name": "", "citations": ["656 F.2d 564"],
+                    "court": "Court of Appeals", "date_filed": "1981-08-01", "text_status": "available", "text": text}])
+
+
+def test_empty_database_name_uses_the_caption():
+    """No case_name in the record: the caption decides, never an empty-string compare.
+
+    Before, every brief name compared with "" scored 0 and became WRONG_NAME (exam brief 32).
+    """
+    db = _no_name_db()
+    ok = item(db, "The union may sue. Carpet, Linoleum & Resilient Tile Layers v. Brown, 656 F.2d 564, 566 (10th Cir. 1981).")
+    assert "NAME_MATCH" in codes(run_checks(ok, db, "2021-12-31"))
+    bad = item(db, "The union may sue. Smithers v. Galloway, 656 F.2d 564, 566 (10th Cir. 1981).")
+    assert "NAME_MISMATCH" in codes(run_checks(bad, db, "2021-12-31"))
+
+
+def test_no_page_marks_gives_page_unchecked_not_a_wrong_page():
+    """A quote in a long ruling with no page marks: its page is unknown (PAGE_UNCHECKED).
+
+    Before, the ruling looked one page long, so pin 222 was PIN_OUT_OF_RANGE, a hard
+    error that turned a right citation into CANNOT_VERIFY (exam briefs 26-34). A pin far
+    outside the ruling is still out of range.
+    """
+    from brief_auditor.casedb import CaseDB
+    text = "HARLOW v. BENNING\n" + "Filler sentence about the facts of the case. " * 300 + \
+        "We hold that a tenant who stays after notice owes the full rent. " + "More filler text here. " * 100
+    db = CaseDB([{"case_id": "u", "case_name": "Harlow v. Benning", "citations": ["412 Dun. Rep. 3d 218"],
+                  "court": "Supreme Court of Dunmore", "date_filed": "2019-03-11",
+                  "text_status": "available", "text": text}])
+    near = item(db, "“A tenant who stays after notice owes the full rent.” Harlow v. Benning, 412 Dun. Rep. 3d 218, 222.")
+    c = codes(run_checks(near, db, "2020-01-01"))
+    assert "PAGE_UNCHECKED" in c and not c & {"PIN_OUT_OF_RANGE", "PAGE_MISMATCH"}
+    far = item(db, "“A tenant who stays after notice owes the full rent.” Harlow v. Benning, 412 Dun. Rep. 3d 218, 900.")
+    assert "PIN_OUT_OF_RANGE" in codes(run_checks(far, db, "2020-01-01"))
+
+
+def test_unavailable_record_with_a_clearly_different_name_is_wrong_name(tiny_db):
+    """No ruling text, but the brief names another case: WRONG_NAME (the name needs no text).
+
+    A matching name on a record without text stays CANNOT_VERIFY (the contract's rule).
+    Exam briefs 33/34: "Charles v. Orange County" printed for Sands v. Davis.
+    """
+    from brief_auditor.assemble import build_response, validate_response
+    from brief_auditor.datatypes import BriefDoc
+    wrong = item(tiny_db, "See Waterhouse v. District of Columbia, 420 Dun. Rep. 3d 77 (Dun. 2020).")
+    f = run_checks(wrong, tiny_db, "2021-12-31")
+    assert "UNAVAILABLE" in codes(f) and "NAME_MISMATCH" in codes(f)
+    assert decide(wrong, f, None)[:2] == ("FLAGGED", "WRONG_NAME")
+    right = item(tiny_db, "See Ostrander v. Kell, 420 Dun. Rep. 3d 77 (Dun. 2020).")
+    f2 = run_checks(right, tiny_db, "2021-12-31")
+    assert decide(right, f2, None)[0] == "CANNOT_VERIFY"
+    doc = doc_of("See Waterhouse v. District of Columbia, 420 Dun. Rep. 3d 77 (Dun. 2020).")
+    resp = build_response([wrong], {wrong.key: f}, {}, tiny_db, "2021-12-31", doc)
+    assert not validate_response(resp)
+    assert (resp["items"][0]["verdict"], resp["items"][0]["error_type"]) == ("FLAGGED", "WRONG_NAME")

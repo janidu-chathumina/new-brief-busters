@@ -388,7 +388,8 @@ def run_checks(item: CitationItem, db: CaseDB, as_of: str) -> list[Finding]:
     """Run every code check on one item and return its findings.
 
     Takes the item (all its uses and the record found), the database and the as_of date.
-    - no record -> [NOT_FOUND] only; no text -> [UNAVAILABLE] only (nothing to compare);
+    - no record -> [NOT_FOUND] only; no text -> [UNAVAILABLE], plus NAME_MISMATCH when the
+      name is clearly different (the name needs no text);
     - name: the WORST name over all uses counts (contract: any wrong name is an error);
     - quotes: every use that has a quote is checked, so one altered quote in any use
       is seen and blocks VERIFIED;
@@ -403,15 +404,41 @@ def run_checks(item: CitationItem, db: CaseDB, as_of: str) -> list[Finding]:
     if rec is None:
         return [Finding("NOT_FOUND", "citation matches no record in the case database")]
     if rec.get("text_status") != "available" or not rec.get("text"):
-        return [Finding("UNAVAILABLE", "the ruling's text is not available")]
+        out = [Finding("UNAVAILABLE", "the ruling's text is not available")]
+        # The name needs no ruling text: a clearly different name is noted (decide() turns
+        # it into WRONG_NAME, see config.UNAVAILABLE_WRONG_NAME_MAX).
+        names = [u.brief_case_name for u in item.uses if u.brief_case_name]
+        db_name = (rec.get("case_name") or "").strip()
+        if names and db_name:
+            worst, (sc, _) = min(((n, name_compare(n, db_name)) for n in names), key=lambda p: p[1][0])
+            if sc <= config.NAME_MISMATCH_MAX:
+                out.append(Finding("NAME_MISMATCH", f"brief: '{worst}' / database: '{db_name}'", score=sc))
+        return out
     text = rec["text"]
     out: list[Finding] = []
     use = primary_use(item, db)
 
     # name (worst use counts)
     names = [u.brief_case_name for u in item.uses if u.brief_case_name]
-    if names:
-        db_name = rec.get("case_name") or ""
+    db_name = (rec.get("case_name") or "").strip()
+    if names and not db_name:
+        # The record has no case name (2 real records): check the brief's parties against
+        # the caption at the top of the ruling text instead. Both parties found -> match;
+        # neither party has a single word there -> mismatch; else the judge decides.
+        # Why: compared with an empty name every brief name looked wrong (false WRONG_NAME).
+        cap = _name_tokens(text[:config.CAPTION_CHARS])
+        worst, found = None, None
+        for n in names:
+            parts = [_name_tokens(p) for p in _split_parties(n) if _name_tokens(p)]
+            hits = [len(p & cap) / len(p) for p in parts]
+            if hits and (found is None or min(hits) < min(found)):
+                worst, found = n, hits
+        if found:
+            code = ("NAME_MATCH" if min(found) >= config.NAME_MATCH_MIN
+                    else "NAME_MISMATCH" if max(found) == 0 else "NAME_UNSURE")
+            out.append(Finding(code, f"brief: '{worst}' / caption of the ruling (no name in the database)",
+                               score=round(min(found), 2)))
+    elif names:
         # (score, reversed) per use; the worst use counts.
         worst, (sc, was_reversed) = min(((n, name_compare(n, db_name)) for n in names),
                                         key=lambda p: p[1][0])
@@ -429,7 +456,7 @@ def run_checks(item: CitationItem, db: CaseDB, as_of: str) -> list[Finding]:
     qspan = None
     for u in quoted:
         # Pins only help pick the occurrence when they use the page-marker reporter.
-        pins = u.pins if db.is_primary_reporter(rec, u.reporter) else None
+        pins = u.pins if db.is_primary_reporter(rec, u.reporter) and db.pages_known(rec) else None
         res = locate_quote(db, rec, u.quote, pins)
         if not res:
             continue  # quote too short to check
@@ -530,6 +557,15 @@ def _page_findings(out: list[Finding], db: CaseDB, rec: dict, use: CitationUse, 
     if not db.is_primary_reporter(rec, use.reporter):
         out.append(Finding("PAGE_UNCHECKED", "pin cite is in a parallel reporter"))
         return
+    if not db.pages_known(rec):
+        # Long ruling with no page marks: which page the quote is on is unknown. Only a pin
+        # far outside the ruling (page_range is a generous guess) is still out of range.
+        lo, hi = db.page_range(rec)
+        if not any(lo <= p <= hi for p in use.pins):
+            out.append(Finding("PIN_OUT_OF_RANGE", f"pin {use.pins} outside pages {lo}-{hi} (estimated)"))
+        else:
+            out.append(Finding("PAGE_UNCHECKED", "the ruling text has no page marks"))
+        return
     # Page of the quote's first and last character.
     p0, p1 = db.page_of(rec, span[0]), db.page_of(rec, max(span[0], span[1] - 1))
     lo, hi = db.page_range(rec)
@@ -556,6 +592,20 @@ def _pin_range(out: list[Finding], db: CaseDB, rec: dict, use: CitationUse) -> N
 def codes(findings: list[Finding]) -> set[str]:
     """Return the set of finding codes, for quick "is this code present" tests."""
     return {f.code for f in findings}
+
+
+def unavailable_wrong_name(findings: list[Finding]) -> bool:
+    """True for a record with no text whose name shares (almost) no word with the brief's.
+
+    The contract defines WRONG_NAME as "the reporter citation exists, but the brief gives a
+    different case name": that needs only the record, not its text. Exam briefs 33 and 34
+    print "Charles v. Orange County" for 720 F.2d 679 (Sands v. Davis) and "Waterhouse v.
+    District of Columbia" for 986 F.2d 1418 (Fidelcor Business v. Davlin), both with no
+    text; both briefs failed with CANNOT_VERIFY. Only a clear mismatch (score <=
+    config.UNAVAILABLE_WRONG_NAME_MAX) counts; every name that matches stays CANNOT_VERIFY.
+    """
+    return any(f.code == "NAME_MISMATCH" and (f.score or 0) <= config.UNAVAILABLE_WRONG_NAME_MAX
+               for f in findings) and "UNAVAILABLE" in codes(findings)
 
 
 def proven_misquote(findings: list[Finding]) -> bool:
@@ -591,7 +641,7 @@ def code_verdict(findings: list[Finding]) -> tuple[str, str | None, float]:
     if "NOT_FOUND" in c:
         return "FLAGGED", "FABRICATED_CASE", 0.9
     if "UNAVAILABLE" in c:
-        return "CANNOT_VERIFY", None, 0.9
+        return ("FLAGGED", "WRONG_NAME", 0.8) if unavailable_wrong_name(findings) else ("CANNOT_VERIFY", None, 0.9)
     errors = []
     if "NAME_MISMATCH" in c:
         errors.append("WRONG_NAME")
