@@ -238,3 +238,14 @@ def test_harmless_ellipsis_is_explained_to_the_model():
     """Golden brief 18: the model called "no ambiguity … for an agency to resolve" a MISQUOTE
     because of the ellipsis alone. The finding now says leaving words out is accurate."""
     assert "NOT a MISQUOTE" in judge._PLAIN["QUOTE_ELLIPSIS"]
+
+
+def test_big_ruling_gets_three_closest_passages_short_one_two():
+    """Federal rulings (over BIG_RULING_CHARS) get 3 closest passages and up to 5 in all, as in
+    the 17-pass run; Dunmore rulings keep 2 / 3 (exam brief 32, 656 F.2d 564: the third
+    passage held the holding)."""
+    from brief_auditor import config, judge
+    assert judge._n_overlap("x" * (config.BIG_RULING_CHARS + 1)) == 3
+    assert judge._n_max("x" * (config.BIG_RULING_CHARS + 1)) == 5
+    assert judge._n_overlap("x" * 2_700) == config.OVERLAP_PASSAGES == 2
+    assert judge._n_max("x" * 2_700) == config.MAX_PASSAGES == 3

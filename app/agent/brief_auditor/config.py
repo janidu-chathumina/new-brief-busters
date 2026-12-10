@@ -112,6 +112,14 @@ OVERLAP_PASSAGES = 2           # of them, paragraphs that share the most words w
 # the 20:30 and 21:30 exam runs of 10 Dec and changed 20+ answers on briefs 13-25; the exam
 # score fell from 16 to 14 passed, so the 3-passage view of the 16-pass run is restored.
 FULL_RULING_CHARS = 0
+# A ruling longer than this (every federal one; every Dunmore ruling is under 2,700) gets
+# 3 "closest" passages and up to 5 in all, as in the 17-pass exam run of 23:30 on 10 Dec.
+# With 2 / 3 (the 00:30 run of 11 Dec) the passage that held the holding was dropped:
+# exam brief 28 (384 U.S. 436) lost its MISREPRESENTED_HOLDING, brief 32 (656 F.2d 564)
+# its VERIFIED, and that unsure answer cost a second, slower model call.
+BIG_RULING_CHARS = 6_000
+BIG_OVERLAP_PASSAGES = 3
+BIG_MAX_PASSAGES = 5
 # A ruling longer than this (the real federal ones; every Dunmore ruling is under 2,700) picks
 # its "closest" passages by fixed windows (judge._closest_windows), not by paragraphs.
 LONG_RULING_CHARS = 20_000

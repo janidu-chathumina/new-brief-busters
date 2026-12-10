@@ -69,6 +69,15 @@ _STOP = {"the", "a", "an", "of", "to", "and", "or", "in", "on", "for", "is", "th
 
 
 # ------------------------------------------------------------------ prompt
+def _n_overlap(text: str) -> int:
+    """How many "closest" passages a ruling gets: more for a longer (federal) ruling."""
+    return config.BIG_OVERLAP_PASSAGES if len(text) > config.BIG_RULING_CHARS else config.OVERLAP_PASSAGES
+
+
+def _n_max(text: str) -> int:
+    return config.BIG_MAX_PASSAGES if len(text) > config.BIG_RULING_CHARS else config.MAX_PASSAGES
+
+
 def _passages(item: CitationItem, findings: list[Finding], db: CaseDB) -> list[tuple[str, int, int]]:
     """Choose the ruling text to show the model: a short ruling whole, else up to
     MAX_PASSAGES passages.
@@ -157,7 +166,7 @@ def _passages(item: CitationItem, findings: list[Finding], db: CaseDB) -> list[t
             if sc > 0:
                 scored.append((sc, m.start(), m.end()))
         scored.sort(key=lambda x: -x[0])
-        for rank, (sc, s, e) in enumerate(scored[:config.OVERLAP_PASSAGES]):
+        for rank, (sc, s, e) in enumerate(scored[:_n_overlap(text)]):
             if e - s > config.PASSAGE_CHARS:  # cap a long paragraph to keep the prompt small
                 e = s + config.PASSAGE_CHARS
             label = "passage closest to the brief's statement" if rank == 0 else \
@@ -171,7 +180,7 @@ def _passages(item: CitationItem, findings: list[Finding], db: CaseDB) -> list[t
         if kind == "concurrence":
             return " (inside a CONCURRENCE, not the holding)"
         return ""
-    return [(lbl + mark(s), s, e) for lbl, s, e in out[: config.MAX_PASSAGES]]
+    return [(lbl + mark(s), s, e) for lbl, s, e in out[: _n_max(text)]]
 
 
 # Plain-English text for each code finding. The model reads these lines in the prompt,
@@ -260,7 +269,7 @@ def _closest_windows(item: CitationItem, use, rec: dict, text: str, db: CaseDB) 
     seen: set[str] = set()
     half = config.PASSAGE_CHARS // 2
     for sc, i in scored:
-        if sc <= 0 or len(out) >= config.OVERLAP_PASSAGES:
+        if sc <= 0 or len(out) >= _n_overlap(text):
             break
         mid = i + size // 2
         a, b = max(0, mid - half), min(len(text), mid + half)
