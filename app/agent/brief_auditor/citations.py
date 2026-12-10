@@ -375,7 +375,11 @@ def find_uses(doc: BriefDoc, db: CaseDB) -> list[CitationUse]:
                    or _quote_near(text, start, after_pins, prev_end)),
             # 600 characters before and 250 after: what the brief says about the case,
             # for the judge's MISREPRESENTED_HOLDING check, small enough for the prompt.
-            context=text[max(0, start - 600):min(len(text), end + 250)],
+            # Bounded by prev_end like the name/quote lookups above: without it, context
+            # can reach back across a sentence boundary into the PREVIOUS citation's own
+            # quote and discussion, making the judge compare this case's holding against
+            # another case's facts (E.g. "Greywater" reading "Strand"'s merger-clause text).
+            context=text[max(prev_end, start - 600):min(len(text), end + 250)],
         ))
         prev_end = end
     return uses

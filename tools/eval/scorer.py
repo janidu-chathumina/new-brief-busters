@@ -148,8 +148,15 @@ def score_brief(resp, answer: dict, db: CaseDB) -> dict:
         o = ours.get(ident)
         matched.add(ident)
         # Rulings whose text the evidence may come from: the answer's list, or else the
-        # cited ruling itself. (For OVERRULED this includes the overruling ruling.)
-        ids = a.get("evidence_case_ids") or ([ident[1]] if ident[0] == "rec" else [])
+        # cited ruling itself. (For OVERRULED this includes the overruling ruling: the
+        # practice answers.jsonl has no evidence_case_ids field at all, so without this
+        # fallback a correct OVERRULED quote - which PLAN.md says must come from the
+        # overruling ruling, not the cited one - would always fail this local gate.)
+        ids = a.get("evidence_case_ids")
+        if not ids:
+            ids = [ident[1]] if ident[0] == "rec" else []
+            if a.get("error_type") == "OVERRULED" and ident[0] == "rec":
+                ids = ids + [e["by_case_id"] for e in db.overruled_index.get(ident[1], [])]
         texts = [db.by_id[i].get("text") or "" for i in ids if i in db.by_id]
         gate = evidence_ok(o.get("evidence") if o else None, texts)
         sc, why = item_score(a, o, gate)
