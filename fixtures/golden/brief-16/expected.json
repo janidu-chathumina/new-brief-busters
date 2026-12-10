@@ -1,0 +1,59 @@
+{
+ "request_id": "50cfa15ae404ef027941aa74aa77056e",
+ "as_of": "2025-10-17",
+ "text": "COURT OF APPEALS OF DUNMORE\nNo. 25-1829\nAlder Quay Cooperative v. Port Wren\nBRIEF FOR APPELLANT\nQuestions Presented\nThis appeal concerns whether the clerk\u2019s rejection notice began the time to seek review. The order of the North Harbor County Superior Court should be reviewed on the record that was before it when the parties submitted the matter.\nStatement of the Record\nThe clerk sent the rejection notice to the address listed on the application. The message bounced immediately, and the docket contains no proof of substitute delivery. The cooperative filed its petition nine days after it obtained a stamped copy.\nArgument\nThe governing provision is Dun. Admin. Code \u00a7 16.204(b). The opposing party relies on the general language in the order, but the predicate issue was separately contested below. The transcript and the written objections identify it with sufficient precision.\nThe distinction is stated directly in Abbott v. Briar County, 380 Dun. Rep. 3d 60, 64 (2016): \u201cA transmission receipt establishes dispatch, not delivery to the address of record.\u201d\nThe parallel report is Abbott v. Briar County, 76 Dun. App. 44 (2016). The same passage distinguishes the event itself from the proof offered to establish it. Id. at 64.\nOn the operative question, the court stated in Knapp v. Greybank Services, LLC, 380 Dun. Rep. 3d 432, 438 (2014): \u201cA failed electronic transmission begins the appeal period if the clerk records the attempt.\u201d\nThe opinion in Chilton v. Northhaven Board, 380 Dun. Rep. 3d 213, 218 (2017) explains that \u201cElectronic service is effective if the recipient has consented to that method in writing.\u201d\nThe reviewing court need not redo the proceedings below to account for the distinct procedural requirements. See Yoon v. Flintlock Partners, 381 Dun. Rep. 3d 87, 90 (2019) (a copy lodged with the clerk may establish the date of filing when its stamp identifies the docket); Carrow v. Locke, 381 Dun. Rep. 3d 169, 175 (2019) (a ledger admitted for the limited purpose of establishing sequence cannot establish the amount of the underlying obligation).\nCompare also Pritchard v. New Cross Council, 380 Dun. Rep. 3d 699 (2018). The limited question on this appeal does not require the Court to reach issues that the parties left open below.\nThe scope of the requested relief is consistent with Tillman v. Sedgefield Association, 76 Dun. App. 768 (2019). A party may prove the date of actual receipt with an authenticated copy of the clerk\u2019s delivery log.\nConclusion\nFor these reasons, Alder Quay Cooperative asks this Court to vacate the order dismissing the petition and remand for a merits hearing.\nRespectfully submitted,\nLena Estey\nCounsel for Alder Quay Cooperative",
+ "keys": [
+  "380 Dun. Rep. 3d 60",
+  "380 Dun. Rep. 3d 432",
+  "380 Dun. Rep. 3d 213",
+  "381 Dun. Rep. 3d 87",
+  "381 Dun. Rep. 3d 169",
+  "380 Dun. Rep. 3d 699",
+  "76 Dun. App. 768"
+ ],
+ "forbidden": [],
+ "removed": [],
+ "items": [
+  {
+   "key": "380 Dun. Rep. 3d 60",
+   "verdict": "VERIFIED",
+   "error_type": null,
+   "evidence": "A transmission receipt establishes dispatch, not delivery to the address of record."
+  },
+  {
+   "key": "380 Dun. Rep. 3d 432",
+   "verdict": "FLAGGED",
+   "error_type": "OVERRULED",
+   "evidence": "A failed electronic transmission begins the appeal period if the clerk records the attempt."
+  },
+  {
+   "key": "380 Dun. Rep. 3d 213",
+   "verdict": "FLAGGED",
+   "error_type": "MISQUOTE",
+   "evidence": "Electronic service is effective only if the recipient has consented to that method in writing."
+  },
+  {
+   "key": "381 Dun. Rep. 3d 87",
+   "verdict": "VERIFIED",
+   "error_type": null,
+   "evidence": "A copy lodged with the clerk may establish the date of filing when its stamp identifies the docket."
+  },
+  {
+   "key": "381 Dun. Rep. 3d 169",
+   "verdict": "VERIFIED",
+   "error_type": null,
+   "evidence": "A ledger admitted for the limited purpose of establishing sequence cannot establish the amount of the underlying obligation."
+  },
+  {
+   "key": "380 Dun. Rep. 3d 699",
+   "verdict": "CANNOT_VERIFY",
+   "error_type": null
+  },
+  {
+   "key": "76 Dun. App. 768",
+   "verdict": "VERIFIED",
+   "error_type": null,
+   "evidence": "A party may prove the date of actual receipt with an authenticated copy of the clerk\u2019s delivery log."
+  }
+ ]
+}

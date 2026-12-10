@@ -15,6 +15,26 @@
         {
           "name": "UNIFIED_TRACES_DESTINATION_ENABLED",
           "value": "true"
+        },
+        {
+          "name": "LLM_PROVIDER",
+          "value": "bedrock"
+        },
+        {
+          "name": "MODEL_ID",
+          "value": "global.anthropic.claude-haiku-4-5-20251001-v1:0"
+        },
+        {
+          "name": "CASES_URL",
+          "value": "https://dgmikvu4hvzvz.cloudfront.net/practice/brief-auditor/case-database/cases.jsonl"
+        },
+        {
+          "name": "OCR_MODE",
+          "value": "textract"
+        },
+        {
+          "name": "JUDGE_MODE",
+          "value": "real"
         }
       ],
       "tags": {
@@ -31,27 +51,6 @@
           "type": "SEMANTIC",
           "namespaceTemplates": [
             "/users/{actorId}/facts"
-          ]
-        },
-        {
-          "type": "USER_PREFERENCE",
-          "namespaceTemplates": [
-            "/users/{actorId}/preferences"
-          ]
-        },
-        {
-          "type": "SUMMARIZATION",
-          "namespaceTemplates": [
-            "/summaries/{actorId}/{sessionId}"
-          ]
-        },
-        {
-          "type": "EPISODIC",
-          "namespaceTemplates": [
-            "/episodes/{actorId}/{sessionId}"
-          ],
-          "reflectionNamespaceTemplates": [
-            "/episodes/{actorId}"
           ]
         }
       ]

@@ -1,0 +1,59 @@
+{
+ "request_id": "f631fcb1f2fcae3f69b1269a4d7a396b",
+ "as_of": "2026-01-11",
+ "text": "COURT OF APPEALS OF DUNMORE\nNo. 26-2068\nBracken Millworks, LLC v. Harrow Supply Co.\nBRIEF FOR APPELLANT\nPreliminary Statement\nThis appeal concerns whether the supplier had to produce the source invoices behind its fuel surcharge. The order of the Mercer County Commercial Division should be reviewed on the record that was before it when the parties submitted the matter.\nStatement of the Record\nThe annual agreement tied the charge to the cost of processing each bulk order. The supplier supplied quarterly spreadsheets but withheld the underlying carrier invoices. The purchaser moved for targeted production before seeking a final damages award.1\nArgument\nThe governing provision is Dun. Com. Code \u00a7 8-611. The opposing party relies on the general language in the order, but the predicate issue was separately contested below. The transcript and the written objections identify it with sufficient precision.\nConsider the rule in Ochoa v. Rainier Group, 384 Dun. Rep. 3d 566, 571 (2017): \u201cAn audit clause reaches the source records reasonably necessary to reproduce the disputed charge.\u201d\nThe court recently clarified the rule in Wilkes v. Coastal Trust Co., 385 Dun. Rep. 3d 205, 210 (2025): \u201cPayment of a genuinely disputed surcharge is not a prerequisite to a contractual audit.\u201d\nThe opinion in Marsh v. Old Quarry Cooperative, 384 Dun. Rep. 3d 685, 691 (2018) explains that \u201cAggregate statements satisfy an audit clause whenever the supplier labels them confidential.\u201d\nCompare also Bly v. Lakeshore Materials, Inc., 385 Dun. Rep. 3d 304 (2019). The limited question on this appeal does not require the Court to reach issues that the parties left open below.\nThe reviewing court need not redo the proceedings below to account for the distinct procedural requirements. See Ibarra v. Sterling Associates, 385 Dun. Rep. 3d 582, 587 (2020) (a party seeking a stay must identify the order to be stayed and the irreparable consequence of immediate enforcement); Locke v. Gable, 385 Dun. Rep. 3d 682, 687 (2020) (a stipulation concerning one exhibit does not remove the need to authenticate exhibits outside its express scope).\nConclusion\nFor these reasons, Bracken Millworks, LLC asks this Court to reverse the denial of the motion to compel and remand for supervised production.\n1 The scope of the requested relief is consistent with Eldridge v. Arcadia Holdings, LLC, 81 Dun. App. 423 (2020). Confidential price terms may be disclosed within an appropriate protective order.\nRespectfully submitted,\nMorgan Field\nCounsel for Bracken Millworks, LLC",
+ "keys": [
+  "384 Dun. Rep. 3d 566",
+  "385 Dun. Rep. 3d 205",
+  "384 Dun. Rep. 3d 685",
+  "385 Dun. Rep. 3d 304",
+  "385 Dun. Rep. 3d 582",
+  "385 Dun. Rep. 3d 682",
+  "81 Dun. App. 423"
+ ],
+ "forbidden": [],
+ "removed": [],
+ "items": [
+  {
+   "key": "384 Dun. Rep. 3d 566",
+   "verdict": "FLAGGED",
+   "error_type": "WRONG_NAME",
+   "evidence": "Jarvis v. Flintlock Partners, No. 17-2377."
+  },
+  {
+   "key": "385 Dun. Rep. 3d 205",
+   "verdict": "VERIFIED",
+   "error_type": null,
+   "evidence": "Payment of a genuinely disputed surcharge is not a prerequisite to a contractual audit."
+  },
+  {
+   "key": "384 Dun. Rep. 3d 685",
+   "verdict": "FLAGGED",
+   "error_type": "MISQUOTE",
+   "evidence": "Aggregate statements satisfy an audit clause only when the parties expressly exclude source records."
+  },
+  {
+   "key": "385 Dun. Rep. 3d 304",
+   "verdict": "CANNOT_VERIFY",
+   "error_type": null
+  },
+  {
+   "key": "385 Dun. Rep. 3d 582",
+   "verdict": "VERIFIED",
+   "error_type": null,
+   "evidence": "A party seeking a stay must identify the order to be stayed and the irreparable consequence of immediate enforcement."
+  },
+  {
+   "key": "385 Dun. Rep. 3d 682",
+   "verdict": "VERIFIED",
+   "error_type": null,
+   "evidence": "A stipulation concerning one exhibit does not remove the need to authenticate exhibits outside its express scope."
+  },
+  {
+   "key": "81 Dun. App. 423",
+   "verdict": "VERIFIED",
+   "error_type": null,
+   "evidence": "Confidential price terms may be disclosed within an appropriate protective order."
+  }
+ ]
+}

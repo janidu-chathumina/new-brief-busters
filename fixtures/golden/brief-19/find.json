@@ -1,0 +1,144 @@
+{
+ "items": [
+  {
+   "key": "556 U.S. 928",
+   "record_id": "us-public-eisenstein",
+   "uses": [
+    {
+     "key": "556 U.S. 928",
+     "volume": 556,
+     "reporter": "U.S.",
+     "first_page": 928,
+     "pins": [
+      930
+     ],
+     "start": 884,
+     "end": 896,
+     "brief_case_name": "Eisenstein v. City of New York",
+     "quote": "real party in interest.",
+     "context": "overnment funds and property. The FCA permits private parties (known as relators) to bring suit \u201cin the name of the Government\u201d against persons who have violated the Act, 31 U.S.C. 3730(b)(1), through a mechanism commonly known as a qui tam action.\nIf the government elects to intervene, \u201cthe action shall be conducted by the Government.\u201d 31 U.S.C. 3730(b)(4)(A). If the government declines to intervene, the relator \u201cshall have the right to conduct the action,\u201d 31 U.S.C. 3730(b)(4)(B), but the United States remains a \u201creal party in interest.\u201d United States ex rel. Eisenstein v. City of New York, 556 U.S. 928, 930 (2009) (citation omitted).\nEvery FCA action is premised on an alleged legal wrong done to the United States, and the Act \u201ccan reasonably be regarded as effecting a partial assignment [to the relator] of the Government\u2019s damages claim.\u201d Vermont "
+    }
+   ]
+  },
+  {
+   "key": "529 U.S. 765",
+   "record_id": "us-public-stevens",
+   "uses": [
+    {
+     "key": "529 U.S. 765",
+     "volume": 529,
+     "reporter": "U.S.",
+     "first_page": 765,
+     "pins": [
+      773
+     ],
+     "start": 1208,
+     "end": 1220,
+     "brief_case_name": "Vermont Agency of Natural Resources v. United States",
+     "quote": "can reasonably be regarded as effecting a partial assignment [to the relator] of the Government\u2019s damages claim.",
+     "context": "e Government.\u201d 31 U.S.C. 3730(b)(4)(A). If the government declines to intervene, the relator \u201cshall have the right to conduct the action,\u201d 31 U.S.C. 3730(b)(4)(B), but the United States remains a \u201creal party in interest.\u201d United States ex rel. Eisenstein v. City of New York, 556 U.S. 928, 930 (2009) (citation omitted).\nEvery FCA action is premised on an alleged legal wrong done to the United States, and the Act \u201ccan reasonably be regarded as effecting a partial assignment [to the relator] of the Government\u2019s damages claim.\u201d Vermont Agency of Natural Resources v. United States ex rel. Stevens, 529 U.S. 765, 773 (2000).\nSummary of Argument\nSection 3730(c)(2)(A) of Title 31 states that the government may dismiss a qui tam action so long as it has notified the relator of its motion and the court has given the relator an opportunity for a hearing. Consist"
+    }
+   ]
+  },
+  {
+   "key": "575 U.S. 650",
+   "record_id": "us-public-carter",
+   "uses": [
+    {
+     "key": "575 U.S. 650",
+     "volume": 575,
+     "reporter": "U.S.",
+     "first_page": 650,
+     "pins": [
+      653
+     ],
+     "start": 1756,
+     "end": 1768,
+     "brief_case_name": "Kellogg Brown & Root Services, Inc. v. United States",
+     "quote": "it retains the right at any time to dismiss the action with prejudice.",
+     "context": "Natural Resources v. United States ex rel. Stevens, 529 U.S. 765, 773 (2000).\nSummary of Argument\nSection 3730(c)(2)(A) of Title 31 states that the government may dismiss a qui tam action so long as it has notified the relator of its motion and the court has given the relator an opportunity for a hearing. Consistent with that understanding, this Court has stated that, whether the government intervenes during the seal period or instead declines to do so, \u201cit retains the right at any time to dismiss the action with prejudice.\u201d Kellogg Brown & Root Services, Inc. v. United States ex rel. Carter, 575 U.S. 650, 653 (2015).\nExcerpt prepared from a publicly filed brief of the United States."
+    }
+   ]
+  }
+ ],
+ "findings": {
+  "556 U.S. 928": [
+   {
+    "code": "NAME_MATCH",
+    "detail": "brief: 'Eisenstein v. City of New York' / database: 'United States ex rel. Eisenstein v. City of New York'",
+    "span": null,
+    "score": 1.0,
+    "record_id": null
+   },
+   {
+    "code": "QUOTE_EXACT",
+    "detail": "",
+    "span": [
+     866,
+     888
+    ],
+    "score": 1.0,
+    "record_id": null
+   },
+   {
+    "code": "PAGE_OK",
+    "detail": "quote on page 930, pin [930]",
+    "span": null,
+    "score": null,
+    "record_id": null
+   }
+  ],
+  "529 U.S. 765": [
+   {
+    "code": "NAME_MATCH",
+    "detail": "brief: 'Vermont Agency of Natural Resources v. United States' / database: 'Vermont Agency of Natural Resources v. United States ex rel. Stevens'",
+    "span": null,
+    "score": 1.0,
+    "record_id": null
+   },
+   {
+    "code": "QUOTE_EXACT",
+    "detail": "",
+    "span": [
+     19834,
+     19928
+    ],
+    "score": 1.0,
+    "record_id": null
+   },
+   {
+    "code": "PAGE_OK",
+    "detail": "quote on page 773, pin [773]",
+    "span": null,
+    "score": null,
+    "record_id": null
+   }
+  ],
+  "575 U.S. 650": [
+   {
+    "code": "NAME_MATCH",
+    "detail": "brief: 'Kellogg Brown & Root Services, Inc. v. United States' / database: 'Kellogg Brown & Root Services, Inc. v. United States ex rel. Carter'",
+    "span": null,
+    "score": 1.0,
+    "record_id": null
+   },
+   {
+    "code": "QUOTE_ALTERED",
+    "detail": "brief 'with prejudice.' vs ruling ''",
+    "span": [
+     9000,
+     9054
+    ],
+    "score": 0.92,
+    "record_id": null
+   },
+   {
+    "code": "PAGE_OK",
+    "detail": "quote on page 653, pin [653]",
+    "span": null,
+    "score": null,
+    "record_id": null
+   }
+  ]
+ }
+}

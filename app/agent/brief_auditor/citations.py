@@ -1,13 +1,452 @@
-"""STUB - replaced in its build step"""
+"""Find citations to rulings in the brief's text and group them into items.
+
+Pipeline step: 3 (FIND CITATIONS). It runs after text extraction and before lookup.
+
+What it does: it finds every full citation ("412 Dun. Rep. 3d 218"), and for each one
+(a "use") it reads the case name printed before it, the pin page(s) after it, and the
+quote near it. Then it groups the uses into items.
+
+Why the grouping: the contract gives one item per cited case. Parallel citations and
+repeat citations of the same ruling add no items, but every use is kept on the item so
+the checks can test each one (the worst name counts; any altered quote or wrong page
+blocks VERIFIED). Statutes and secondary sources (they look like citations, e.g.
+"42 U.S.C. 1983") and short forms ("Id. at 220", "412 Dun. Rep. 3d at 220") are not
+items. Each extra item costs half a point, so these are skipped on purpose.
+"""
 from __future__ import annotations
 
+import logging
+import re
+
+from . import config
+from .casedb import CaseDB, make_key, norm_reporter
 from .datatypes import BriefDoc, CitationItem, CitationUse
-from .casedb import CaseDB
+
+# A pin cite right after a citation (or after an earlier pin).
+# Matches ", 220", ", at 220", " at 220" (no comma), ", 220-21", ", 220–222" (hyphen, en dash or em dash).
+# Group 1 = first pin page, group 2 = end of a range. (?![\d]) stops part-way numbers.
+_PIN_RE = re.compile(r"(?:\s*,\s*(?:at\s+)?|\s+at\s+)(\d{1,5})(?:\s*[-–—]\s*(\d{1,5}))?(?![\d])")
+# A quotation in straight or curly double quotes: "the duty is absolute".
+# 8 to 1500 characters, with no other double quote inside, shortest match first.
+# Under 8 characters is usually a defined term ("Act"), not a quote worth checking.
+_QUOTE_RE = re.compile(r"[\"“]([^\"“”]{8,1500}?)[\"”]")
+# Company endings that may follow a comma inside a party name: "Acme, Inc.".
+_SUFFIX = r"(?:LLC|L\.L\.C\.|Inc\.|Co\.|Corp\.|Ltd\.|L\.P\.|N\.A\.|P\.C\.)"
+# One party name: a capitalised word, then more capitalised words, small joining words
+# (of, the, and, &, de, for, in, on) or ", Inc."-style endings.
+# Examples: "Smith", "Board of Educ.", "Acme Tools, Inc.", "Lee & Sons".
+_PARTY = rf"[A-Z][\w'&.\-]*(?:,\s+{_SUFFIX}|\s+(?:[A-Z][\w'&.\-]*|of|the|and|&|de|for|in|on))*"
+# A case name: "Party v. Party", e.g. "Smith v. Board of Educ.".
+_NAME_RE = re.compile(rf"({_PARTY})\s+v\.\s+({_PARTY})")
+# Statute / secondary-source markers in lower case (U.S.C, C.F.R, L. Rev, Code ...).
+_NON_CASE = [m.lower() for m in config.NON_CASE_MARKERS]
+_log = logging.getLogger(__name__)
+# A series suffix inside a reporter: "2d", "3d", "4th".
+_SERIES_RE = re.compile(r"\b\d+(?:d|th|st|nd|rd)\b", re.I)
+
+
+def known_reporters(db: CaseDB) -> set[str]:
+    """Normalised names of every reporter we know (database plus config fallback)."""
+    return {norm_reporter(r) for r in (db.reporters | set(config.REPORTERS_FALLBACK))}
+
+
+def _starts_with(reporter: str, tokens: list[str]) -> bool:
+    """True if the reporter starts with one of the tokens (case-insensitive, whole tokens)."""
+    low = re.sub(r"\s+", " ", reporter).strip().lower()
+    return any(low == t.lower() or low.startswith(t.lower() + " ") for t in tokens)
+
+
+def _is_non_case(reporter: str, text: str, start: int, known: set[str] | None = None,
+                 volume: int | None = None) -> bool:
+    """True if a match is a statute or secondary source, not a ruling.
+
+    Takes the reporter text as printed, the brief text and the match start offset.
+    Why: laws look like citations ("42 U.S.C. 1983", "12 Dun. Code 4"), and a non-case
+    reported as an item costs half a point. Two tests: the reporter contains a marker
+    from config.NON_CASE_MARKERS, or a section sign "§" is just before the number.
+    Optional `known` (normalised known reporters) and `volume` switch on the date and
+    exhibit rules, which apply only to a reporter we do not know:
+    - E4 the reporter starts with a month ("12 Dec. 2019");
+    - E5 it starts with a non-reporter word ("5 Ex. 12", "18 Am. Jur. 2d ...");
+    - E6 the volume looks like a year (config.GENERIC_YEAR_VOLUME_RANGE);
+    - E7 (switch, on by default) no case name before it and no series suffix.
+    Each skip is logged at DEBUG. A known reporter is never skipped by these rules.
+    """
+    low = reporter.lower()
+    if any(m in low for m in _NON_CASE):
+        return True
+    # A statute / Restatement name printed directly before the number ("Dun. Code Ann. 12
+    # Dun. 5", "Restatement (Second) of Contracts 12 Dun. 3"): the number is a title or
+    # section, so this is not a ruling. Needs no punctuation between, so "; 12 Dun. 3" is safe.
+    lead = re.sub(r"\s+", " ", text[max(0, start - 60):start]).lower()
+    lead = re.sub(r"\s(?:tit|ch|art|vol|sec)\.\s*$", "", lead).rstrip()
+    if (re.search(r"restatement \([^)]*\) of [a-z]+$", lead)
+            or any(lead.endswith(m) for m in _NON_CASE if m.endswith(".") or m == "code")):
+        _log.debug("skip %r at %d: E13 statute name directly before the number", reporter, start)
+        return True
+    if known is not None and norm_reporter(reporter) not in known:
+        why = None
+        if _starts_with(reporter, config.MONTH_ABBREVIATIONS):
+            why = "E4 month abbreviation"
+        elif _starts_with(reporter, config.NON_REPORTER_FIRST_TOKENS):
+            why = "E5 non-reporter first token"
+        elif volume is not None and config.GENERIC_YEAR_VOLUME_RANGE[0] <= volume <= config.GENERIC_YEAR_VOLUME_RANGE[1]:
+            why = "E6 year-sized volume"
+        elif (config.GENERIC_REQUIRES_CASE_NAME and not _SERIES_RE.search(reporter)
+              and _case_name_before(text, start, 0) is None):
+            why = "E7 no case name and no series suffix"
+        if why:
+            _log.debug("skip %r at %d: %s", reporter, start, why)
+            return True
+    # A "§" in the 3 characters before the volume ("§ 12 ...") means a statute section.
+    before = text[max(0, start - 3):start]
+    return "§" in before
+
+
+def _pins(text: str, end: int) -> tuple[list[int], int]:
+    """Read the pin page(s) printed right after a citation.
+
+    Takes the brief text and the offset where the citation ends. Returns (pins, pos):
+    the list of pin pages and the offset after the last pin.
+    Handles several pins (", 220, 224") and ranges (", 220-22" -> 220, 221, 222).
+    Why: the pin page is what WRONG_PAGE is checked against, and every page in a range
+    counts as cited, so a quote on any of them is on the right page.
+    """
+    pins: list[int] = []
+    pos = end
+    while True:
+        m = _PIN_RE.match(text, pos)
+        if not m:
+            break
+        # stop at a following citation's volume ("..., 112 Dun. App. 119")
+        after = text[m.end():m.end() + 12]
+        # A capitalised abbreviation after the number (" Dun.") means the number was the
+        # volume of a parallel citation, not a pin page.
+        if re.match(r"\s+[A-Z][A-Za-z]*\.", after):
+            break
+        a = int(m.group(1))
+        pins.append(a)
+        if m.group(2):
+            b = int(m.group(2))
+            if b < a:  # "220-21" -> 221
+                # Short range end: borrow the missing leading digits from the start page.
+                b = int(str(a)[: len(str(a)) - len(str(b))] + str(b))
+            # Add every page of the range, but at most 20 pages, so a typo such as
+            # "220-2200" does not mark the whole ruling as cited.
+            pins.extend(range(a + 1, min(b, a + 20) + 1))
+        pos = m.end()
+    return pins, pos
+
+
+def _clean_name(name: str) -> str:
+    """Remove signal words in front of a case name.
+
+    Example: "See also Smith v. Jones" -> "Smith v. Jones". Takes the raw name, returns
+    the cleaned name. The loop repeats until nothing changes, because signals can stack
+    ("But see In ..."). Longest signals are tried first, so "See also" is removed whole
+    instead of only "See". Why: a signal word left in the name would lower the name
+    match and could cause a false WRONG_NAME.
+    """
+    name = name.strip(" ,;")
+    changed = True
+    while changed:
+        changed = False
+        for sig in sorted(config.SIGNAL_WORDS, key=len, reverse=True):
+            if name.startswith(sig + " "):
+                name = name[len(sig) + 1:].lstrip(" ,")
+                changed = True
+    return name
+
+
+# A sentence end: lowercase word of 3+ letters, ".!?", optional closing marks, space, capital.
+_SENTENCE_END_RE = re.compile(r"\b[a-z]{3,}[.!?][\"'”’)\]]*\s+[A-Z]")
+
+
+def _case_name_before(text: str, start: int, floor: int) -> str | None:
+    """Return the case name printed just before a citation, or None.
+
+    Takes the brief text, the citation's start offset and a floor (the end of the
+    previous citation). Looks back at most 400 characters, never past the floor, and
+    takes the LAST "X v. Y" found there.
+    Returns None when no name is found, or when another citation sits between the name
+    and this citation (then the name belongs to that other citation).
+    Why: WRONG_NAME is decided from this name, so taking a name that belongs to a
+    different citation would cause a false flag (-0.5). None means "no name to check".
+    """
+    # 400 characters is enough for a long case name plus signal words and a parenthesis.
+    window = text[max(floor, start - 400):start]
+    names = list(_NAME_RE.finditer(window))
+    if not names:
+        return None
+    m = names[-1]
+    # the name must belong to this citation: nothing citation-like between them
+    between = window[m.end():]
+    # Citation-like text: number, capitalised abbreviation, number ("12 Dun. 3").
+    if re.search(r"\d{1,4}\s+[A-Z][A-Za-z.]*\.?\s+\d", between):
+        return None
+    # E10: a sentence end between the name and the citation means the name belongs to an
+    # earlier sentence ("Vance v. Pryor shows it. The rule is settled. See 412 ...").
+    # A sentence end is a lowercase word of 3+ letters, ".", "!" or "?" (and closing
+    # quote or bracket marks), whitespace, then a capital. "Inc.", "Co.", "v." and
+    # "U.S." are not lowercase 3-letter words, so they do not count.
+    if _SENTENCE_END_RE.search(between):
+        return None
+    name = _clean_name(re.sub(r"\s+", " ", f"{m.group(1)} v. {m.group(2)}"))
+    # If cleaning ate one side of the name, it is not a usable case name.
+    return name if " v. " in name else None
+
+
+def _quote_backwards(window: str) -> str | None:
+    """Read the last quote of a text window by pairing marks from its END backwards.
+
+    Takes the text before a citation. The closing mark is the last double-quote mark
+    (straight or curly); the opening mark is the nearest quote mark before it.
+    Returns the squeezed text between them if it is 8-1500 characters, else None.
+    Why: an unclosed quote earlier in the text flips a left-to-right pairing; the marks
+    nearest the citation are the ones that belong to it.
+    """
+    close = max(window.rfind('"'), window.rfind("”"))
+    if close < 0:
+        return None
+    opening = max(window.rfind('"', 0, close), window.rfind("“", 0, close))
+    if opening < 0 or not 8 <= close - opening - 1 <= 1500:
+        return None
+    return re.sub(r"\s+", " ", window[opening + 1:close]).strip()
+
+
+def _quote_near(text: str, start: int, end: int, floor: int) -> str | None:
+    """Return the quote that goes with a citation, or None.
+
+    Takes the brief text, the citation start, the offset after its pins, and a floor
+    (the end of the previous citation). First looks back up to
+    config.QUOTE_LOOKBACK_CHARS characters (never past the floor) and takes the LAST
+    quote, because briefs usually quote first and cite after. The quote is paired from
+    the citation backwards (nearest closing mark, then the nearest opening mark before
+    it), so an earlier unclosed quote mark cannot flip the pairing; the old pairing
+    from the window start is the fallback. If there is none, it looks for a parenthetical right after the
+    citation, like (holding that “...”). Whitespace in the quote is squeezed to one
+    space, because the extracted text may have line breaks inside it.
+    Why the floor: a quote that belongs to the previous citation must not be checked
+    against this ruling (that would cause a false MISQUOTE).
+    """
+    window = text[max(floor, start - config.QUOTE_LOOKBACK_CHARS):start]
+    back = _quote_backwards(window)
+    if back:
+        return back
+    quotes = list(_QUOTE_RE.finditer(window))
+    if quotes:
+        return re.sub(r"\s+", " ", quotes[-1].group(1)).strip()
+    # "(holding that “...”)" right after the citation
+    after = text[end:end + 700]
+    # Up to 40 characters of non-parenthesis text (court and year, a comma), then one
+    # parenthetical of up to 600 characters: ", (Dun. 2001) (holding that “...”)".
+    m = re.match(r"[^()]{0,40}\(([^()]{0,600})\)", after)
+    if m:
+        q = _QUOTE_RE.search(m.group(1))
+        if q:
+            return re.sub(r"\s+", " ", q.group(1)).strip()
+    return None
+
+
+def _block_quote(doc: BriefDoc, start: int, after_pins: int, floor: int, taken: set) -> str | None:
+    """Rule E18: the indented block quote that goes with a citation, or None.
+
+    Takes the brief, the citation start, the offset after its pins, the end of the previous
+    citation, and the set of blocks already given to a citation (updated here).
+    (b) A block that starts at most BLOCKQUOTE_MAX_GAP chars after the citation, with a
+        ":" lead-in ("..., 412 Dun. Rep. 3d 218, 220, the court said:"), is its quote.
+    (a) A block that ends at most BLOCKQUOTE_MAX_GAP chars before the citation, with no
+        quote mark and no other citation in between (usually only the case name), is its
+        quote. A citation inside the block (the court citing a case) does not stop this.
+    A block is given to one citation only. Quote = the whole block, whitespace squeezed.
+    Why: briefs print long quotes as an indented block with no quotation marks; the
+    double-quote search cannot see them, so the quote would not be checked at all.
+    """
+    text = doc.text
+    for bs, be in doc.block_quotes:
+        if (bs, be) in taken or bs < after_pins:
+            continue
+        if bs - after_pins <= config.BLOCKQUOTE_MAX_GAP and text[after_pins:bs].rstrip().endswith(":"):
+            taken.add((bs, be))
+            return _block_text(text, bs, be)
+        break  # blocks are in order: later ones are even further away
+    for bs, be in reversed(doc.block_quotes):
+        if be > start or (bs, be) in taken:
+            continue
+        gap = text[be:start]
+        if start - be <= config.BLOCKQUOTE_MAX_GAP and floor <= be and not re.search(r"[\"“”]", gap):
+            taken.add((bs, be))
+            return _block_text(text, bs, be)
+        break  # the nearest earlier block is too far, or not this citation's
+    return None
+
+
+def _block_text(text: str, bs: int, be: int) -> str:
+    """The block quote's words: whitespace squeezed, outer quote marks dropped, capped."""
+    q = re.sub(r"\s+", " ", text[bs:be]).strip().strip("\"“”").strip()
+    return q[:config.BLOCKQUOTE_MAX_CHARS]
+
+
+# Digit splits left in the text (PDF/OCR): a volume cut as "4-12" or "4- 12", a page cut as
+# "2-18" or "2- 18". Letter splits are already joined by extract.py.
+_VOL_SPLIT_RE = re.compile(r"(?<!\d)(\d{1,3})-\s?$")
+_PAGE_SPLIT_RE = re.compile(r"-\s?(\d{1,3})(?!\d)")
+
+
+def _repair_split(text: str, m: re.Match, rep: str, db: CaseDB):
+    """Try to read a split citation, only when the as-printed reading misses the database.
+
+    Takes the regex match and the cleaned reporter. Tries the volume merged with the digits
+    printed before it ("4-12" -> 412), then the page merged with the digits after it
+    ("2-18" -> 218), then both. Returns (volume, page, start, end) of the first reading that
+    hits a record, or None. Why: a fabricated case must stay fabricated, so only an exact
+    database hit counts; the nearest number is never taken.
+    """
+    vol, page = m.group(1), m.group(3)
+    pre = _VOL_SPLIT_RE.search(text[max(0, m.start() - 8):m.start()])
+    post = _PAGE_SPLIT_RE.match(text, m.end())
+    vol_opt = (pre.group(1) + vol, m.start() - (pre.end() - pre.start())) if pre and len(pre.group(1) + vol) <= 4 else None
+    page_opt = (page + post.group(1), post.end()) if post and len(page + post.group(1)) <= 5 else None
+    tries = []
+    if vol_opt:
+        tries.append(("volume", vol_opt[0], page, vol_opt[1], m.end()))
+    if page_opt:
+        tries.append(("page", vol, page_opt[0], m.start(), page_opt[1]))
+    if vol_opt and page_opt:
+        tries.append(("volume+page", vol_opt[0], page_opt[0], vol_opt[1], page_opt[1]))
+    for rung, v, p, st, en in tries:
+        if db.lookup(v, rep, p):
+            _log.debug("E12 digit-split repair (%s) hit: %s %s %s", rung, v, rep, p)
+            return int(v), int(p), st, en
+    return None
+
+
+def find_uses(doc: BriefDoc, db: CaseDB) -> list[CitationUse]:
+    """Find every full citation in the brief, in reading order (one CitationUse each).
+
+    Takes the extracted brief and the case database (for its citation regex). Each use
+    has: key as printed (spaces squeezed), volume, reporter, first page, pins, offsets,
+    the case name before it, the quote near it, and about 850 characters of context for
+    the judge. Statutes and secondary sources are skipped.
+    Short forms ("Id. at 220", "412 Dun. Rep. 3d at 220") are not matched by the
+    regex, which needs a first page right after the reporter, so they add no uses.
+    Why the key is "as printed": the contract says the key is the citation as the
+    brief prints it (volume, reporter, first page).
+    """
+    text = doc.text
+    known = known_reporters(db)
+    uses: list[CitationUse] = []
+    # End of the previous citation: names and quotes are not searched before it.
+    prev_end = 0
+    taken: set = set()  # block quotes already given to a citation (E18)
+    for m in db.cite_regex.finditer(text):
+        vol, rep, page = m.group(1), m.group(2), m.group(3)
+        # A reporter split across lines ("Dun.\nRep. 3d") is printed back on one line.
+        rep_clean = re.sub(r"\s+", " ", rep).strip()
+        # A series split by a hyphen ("3- d") is printed back as "3d".
+        rep_clean = re.sub(r"(?<=\d)-\s?(?=[A-Za-z])", "", rep_clean)
+        # E14: a number right after "v." / "vs." is inside a party name ("United States
+        # v. 12 Dun. 5 Acres of Land"), not a volume.
+        if re.search(r"\sv(?:s)?\.?$", text[max(0, m.start() - 6):m.start()].rstrip()):
+            _log.debug("skip %r at %d: E14 volume directly after 'v.'", rep_clean, m.start())
+            continue
+        # E15: a volume that is the tail of a "WORD-123" token is not a volume
+        # ("ZEBRA-7731 Dun. Rep. 3d 15"). A digit before the hyphen ("4-12") is a split
+        # volume, which E12 repairs.
+        if re.search(r"[A-Za-z]-$", text[max(0, m.start() - 2):m.start()]):
+            _log.debug("skip %r at %d: E15 volume is the tail of a WORD-123 token", rep_clean, m.start())
+            continue
+        if _is_non_case(rep_clean, text, m.start(), known, int(vol)):
+            continue
+        start, end, volume, first = m.start(), m.end(), int(vol), int(page)
+        # Only when the citation as printed is not in the database: try the digit splits.
+        if not db.lookup(volume, rep_clean, first):
+            fixed = _repair_split(text, m, rep_clean, db)
+            if fixed:
+                volume, first, start, end = fixed
+        pins, after_pins = _pins(text, end)
+        # int() drops leading zeros so the key looks like a normal citation.
+        key = f"{volume} {rep_clean} {first}"
+        uses.append(CitationUse(
+            key=key, volume=volume, reporter=rep_clean, first_page=first, pins=pins,
+            start=start, end=end,
+            brief_case_name=_case_name_before(text, start, prev_end),
+            quote=(_block_quote(doc, start, after_pins, prev_end, taken)
+                   or _quote_near(text, start, after_pins, prev_end)),
+            # 600 characters before and 250 after: what the brief says about the case,
+            # for the judge's MISREPRESENTED_HOLDING check, small enough for the prompt.
+            context=text[max(0, start - 600):min(len(text), end + 250)],
+        ))
+        prev_end = end
+    return uses
 
 
 def find_items(doc: BriefDoc, db: CaseDB) -> list[CitationItem]:
-    return []
+    """Group the citation uses into items: one item per cited case.
+
+    Takes the brief and the case database. Returns items in order of first appearance.
+    Grouping rules:
+    - uses that find the same record (same case_id) are one item, so a parallel
+      citation or a repeat citation adds no item;
+    - an unknown citation printed right after a known one, joined only by ";" or ",",
+      with no case name of its own, is that case's parallel citation;
+    - unknown citations are grouped by their normalised key, so a fabricated case
+      cited twice is still one item.
+    The item key is the first use's key. Every use stays on the item so each is checked.
+    Why: each extra item costs half a point, and a missed repeat use could hide a bad
+    quote or page.
+    """
+    items: list[CitationItem] = []
+    by_group: dict = {}
+    # Start far before the text: there is no previous use yet.
+    last_use_end = -10_000
+    last_group = None
+    for u in find_uses(doc, db):
+        rec = db.lookup(u.volume, u.reporter, u.first_page)
+        if rec:
+            group = ("rec", rec["case_id"])
+        else:
+            # an unknown citation right after a known one, joined by ";" or ",",
+            # with no case name of its own, is treated as that case's parallel citation
+            gap = doc.text[last_use_end:u.start]
+            # The gap may only hold up to 40 characters of pins, court/year in brackets,
+            # and must end with ";" or ",". Example gap: ", 220 (Dun. 2001); ".
+            # An empty gap is replaced by "x", which never matches.
+            # A signal word in the gap (See, Cf, accord) starts a NEW case in a string
+            # citation, so it is not a parallel citation.
+            if (last_group and last_group[0] == "rec" and u.brief_case_name is None
+                    and re.fullmatch(r"[\s\d,\-–()A-Za-z.]{0,40}?[;,]\s*", gap or "x")
+                    and not re.search(r"\b(?:See|see|Cf|cf|accord)\b", gap)):
+                group = last_group
+            else:
+                group = ("key", make_key(u.volume, u.reporter, u.first_page))
+        if group in by_group:
+            item = by_group[group]
+            # A later use found the record that an earlier use could not: keep it.
+            if rec and item.record is None:
+                item.record = rec
+            item.uses.append(u)
+        else:
+            item = CitationItem(key=u.key, uses=[u], record=rec)
+            by_group[group] = item
+            items.append(item)
+        last_use_end, last_group = u.end, group
+    return items
 
 
-def primary_use(item: CitationItem, db: CaseDB) -> CitationUse | None:
-    return item.uses[0] if item.uses else None
+def primary_use(item: CitationItem, db: CaseDB) -> CitationUse:
+    """Pick the one use that best represents the item.
+
+    Prefers, in order: a use whose reporter matches the record's page markers (so its
+    pin can be checked), then a use with a quote, then a use with a pin.
+    Why: the judge prompt and the evidence are built around one use, and this one gives
+    the most that code can check. Other uses are still checked in run_checks.
+    """
+    rec = item.record
+    # Sort key uses False < True, so "good" uses (False on each test) come first.
+    ranked = sorted(item.uses, key=lambda u: (
+        not (rec and db.is_primary_reporter(rec, u.reporter)), u.quote is None, not u.pins))
+    return ranked[0]
+
+
+__all__ = ["find_items", "find_uses", "primary_use", "norm_reporter"]

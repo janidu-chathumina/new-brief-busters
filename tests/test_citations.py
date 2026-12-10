@@ -1,0 +1,302 @@
+"""Tests for the citation finder (app/agent/brief_auditor/citations.py).
+
+citations.py finds every citation to a ruling in the brief text and groups them into items:
+one item per cited case. For each use it also saves the case name the brief gives, the
+quote just before it and the pin page(s).
+
+Why these tests matter (score rules from docs/brief.md):
+- Each item we report that is not a cited case costs half a point. So statutes
+  (U.S.C., Code), law reviews and short forms ("Id. at 220", "412 Dun. Rep. 3d at 221")
+  must NOT become items (hidden trap 8).
+- Parallel citations and repeat citations of the same case are ONE item, but every use is
+  kept, so the checks can look at each one (hidden trap 10).
+- The key is the citation as the brief prints it: volume, reporter, first page.
+- A citation broken across a line ("96 Dun.\\nApp. 310") must still be found (trap 9).
+- Citations in footnotes count like body text.
+"""
+from brief_auditor.citations import find_items
+from conftest import doc_of
+
+# One brief with many traps planted in it:
+# - Harlow: a quote, a pin cite, a parallel cite (112 Dun. App. 119), "Id.", a short form
+#   ("412 Dun. Rep. 3d at 221") and a later repeat cite with another pin page (219).
+# - Pemberton (358 Dun. 42): not in tiny_db, so it is a fabricated case.
+# - A statute (Dun. Code § 12-401), a federal law (42 U.S.C. 1983) and a law review: no items.
+# - Tallis: the citation breaks across a line, the pin is a range (312-13) and the name is wrong.
+# - Ostrander (text unavailable), Rusk (not in tiny_db), and Vance cited only in a footnote.
+BRIEF = (
+    "In Harlow v. Benning, the Supreme Court held that “a landlord who accepts rent with knowledge of a "
+    "breach waives the right to terminate the lease for that breach.” 412 Dun. Rep. 3d 218, 220 (Dun. 2019); "
+    "112 Dun. App. 119. Plaintiff accepted rent. Id. at 220. Harlow, 412 Dun. Rep. 3d at 221.\n"
+    "Courts have refused. Pemberton v. Marsh, 358 Dun. 42, 47 (Dun. 2011). The amendment is unenforceable "
+    "under Dun. Code § 12-401 and 42 U.S.C. 1983. See 12 Harv. L. Rev. 45 (1990).\n"
+    "A party must show harm. Tallis v. Ford, 96 Dun.\nApp. 310, 312-13 (Dun. Ct. App. 2017). See also "
+    "Ostrander v. Kell, 420 Dun. Rep. 3d 77, 81 (Dun. 2020); Rusk v. Delmont, 401 Dun. Rep. 3d 12, 14.\n"
+    "Again, Harlow v. Benning, 412 Dun. Rep. 3d 218, 219.¹\n¹ See Vance v. Pryor, 440 Dun. Rep. 3d 3, 9."
+)
+
+
+def test_items_keys_and_grouping(tiny_db):
+    """The brief gives exactly six items, in order, and Harlow is one item with three uses.
+
+    The three Harlow uses are the main cite, the parallel cite and the repeat cite ("Id." and
+    the short form add nothing). The first use keeps its pin (220), the brief's case name
+    and the quote, because the later checks need all of them.
+    """
+    items = find_items(doc_of(BRIEF), tiny_db)
+    keys = [i.key for i in items]
+    assert keys == ["412 Dun. Rep. 3d 218", "358 Dun. 42", "96 Dun. App. 310", "420 Dun. Rep. 3d 77",
+                    "401 Dun. Rep. 3d 12", "440 Dun. Rep. 3d 3"]
+    harlow = items[0]
+    assert len(harlow.uses) == 3            # main cite, parallel cite, repeat cite
+    assert harlow.uses[0].pins == [220]
+    assert harlow.uses[0].brief_case_name == "Harlow v. Benning"
+    assert harlow.uses[0].quote.startswith("a landlord who accepts rent")
+
+
+def test_pin_range_and_line_break(tiny_db):
+    """A citation split by a line break is found, and the pin range "312-13" becomes [312, 313].
+
+    It also checks that the brief's own (wrong) name "Tallis v. Ford" is kept for the name
+    check, that an unknown citation has no record, and that a quote is not given to the
+    wrong citation.
+    """
+    items = {i.key: i for i in find_items(doc_of(BRIEF), tiny_db)}
+    tallis = items["96 Dun. App. 310"]
+    assert tallis.uses[0].pins == [312, 313]
+    assert tallis.uses[0].brief_case_name == "Tallis v. Ford"
+    assert items["358 Dun. 42"].record is None
+    assert items["358 Dun. 42"].uses[0].quote is None  # the quote before belongs to Harlow
+
+
+def test_statutes_and_short_forms_are_not_items(tiny_db):
+    """No item key comes from a statute, a code section or a law review.
+
+    These are not citations to rulings, and each extra item would cost half a point.
+    """
+    keys = {i.key for i in find_items(doc_of(BRIEF), tiny_db)}
+    assert not any("U.S.C" in k or "Code" in k or "L. Rev" in k for k in keys)
+
+
+# ---------------------------------------------------------------- review fixes (group B)
+def _keys(db, text):
+    """Item keys found in a short piece of brief text."""
+    return [i.key for i in find_items(doc_of(text), db)]
+
+
+def test_rule_E9_pin_without_comma_gives_page_mismatch(tiny_db):
+    """A pin written " at 219" (no comma) is read, so a quote from page 220 is a page error.
+
+    Why: before the fix the pin was silently dropped, so a wrong page went unflagged.
+    Short forms ("412 Dun. Rep. 3d at 220", "Id. at 220") must still add no use.
+    """
+    from brief_auditor.checks import run_checks
+    text = ("“that breach. The judgment is reversed.” Harlow v. Benning, 412 Dun. Rep. 3d 218 at 219 "
+            "(Dun. 2019). Id. at 220. 412 Dun. Rep. 3d at 220.")
+    items = find_items(doc_of(text), tiny_db)
+    assert len(items) == 1 and len(items[0].uses) == 1
+    assert items[0].uses[0].pins == [219]
+    codes = {f.code for f in run_checks(items[0], tiny_db, "2020-01-01")}
+    assert "PAGE_MISMATCH" in codes
+
+
+def test_rule_E4_month_abbreviation_is_not_a_citation(tiny_db):
+    """"12 Dec. 2019" and "3 Mar. 2020" are dates, not citations (each fake item costs 0.5)."""
+    assert _keys(tiny_db, "Filed 12 Dec. 2019 and again on 3 Mar. 2020, see 358 Dun. 42.") == ["358 Dun. 42"]
+
+
+def test_rule_E5_non_reporter_first_token_is_not_a_citation(tiny_db):
+    """Secondary sources and exhibits ("18 Am. Jur. 2d Contracts 12", "5 Ex. 12", "1999 Dist. 12") add no item."""
+    text = "See 18 Am. Jur. 2d Contracts 12; 5 Ex. 12; 1999 Dist. 12; and 412 Dun. Rep. 3d 218."
+    assert _keys(tiny_db, text) == ["412 Dun. Rep. 3d 218"]
+
+
+def test_rule_E6_year_sized_volume_with_unknown_reporter_is_skipped(tiny_db):
+    """A generic-only (unknown) reporter with a year-like volume is a date, not a citation.
+
+    Fabricated cases in unknown reporters must still be found, and a KNOWN reporter with a
+    big volume is never touched by this rule.
+    """
+    assert _keys(tiny_db, "In 2019 Xyz. 15 it was said. Also 77 Xyz. Rptr. 5th 100 and 12 Mor. Ct. App. 2d 45."
+                 ) == ["77 Xyz. Rptr. 5th 100", "12 Mor. Ct. App. 2d 45"]
+    assert _keys(tiny_db, "Fake 358 Dun. 42 and real 412 Dun. Rep. 3d 218.") == ["358 Dun. 42", "412 Dun. Rep. 3d 218"]
+
+
+def test_rule_E7_generic_requires_case_name_switch(tiny_db, monkeypatch):
+    """With GENERIC_REQUIRES_CASE_NAME on, a nameless generic-only match is skipped (off by default).
+
+    A generic match with a series suffix (2d/3d/4th) or a case name before it is kept.
+    """
+    from brief_auditor import config
+    text = "Some text 77 Xyz. Rptr. 100. Pryor v. Lee, 12 Qua. Rptr. 100. And 12 Mor. Ct. App. 2d 45."
+    monkeypatch.setattr(config, "GENERIC_REQUIRES_CASE_NAME", False)
+    assert len(_keys(tiny_db, text)) == 3
+    monkeypatch.setattr(config, "GENERIC_REQUIRES_CASE_NAME", True)
+    assert _keys(tiny_db, text) == ["12 Qua. Rptr. 100", "12 Mor. Ct. App. 2d 45"]
+
+
+def test_rule_E7_is_on_by_default_street_address_is_not_a_citation(tiny_db):
+    """Rule E7 is ON: "123 N. Main St. 45" (a street address) adds no item (each fake costs 0.5).
+
+    Unknown reporters stay findable with a series suffix or a case name, and a real
+    reporter ending in "St." (Ohio St. 3d) stays known through REPORTERS_FALLBACK.
+    """
+    assert _keys(tiny_db, "The premises are at 123 N. Main St. 45 in Dunmore City.") == []
+    assert _keys(tiny_db, "See 77 Xyz. Rptr. 5th 100.") == ["77 Xyz. Rptr. 5th 100"]
+    assert _keys(tiny_db, "Fake v. Case, 77 Zed. 40.") == ["77 Zed. 40"]
+    assert _keys(tiny_db, "The rule is old. 55 Ohio St. 3d 12.") == ["55 Ohio St. 3d 12"]
+    assert _keys(tiny_db, "The rule is old. 55 Ohio St. 12.") == ["55 Ohio St. 12"]
+
+
+def test_rule_E12_digit_split_repairs(tiny_db):
+    """Digit splits from PDF/OCR text are repaired ONLY when the repaired citation is in the DB.
+
+    Covers series "3- d", volume "4-12" / "4- 12", page "2-18" / "2- 18". A fabricated
+    citation with a split stays as printed (never a nearest-number match), and a real
+    "218-19" page range is left alone.
+    """
+    from brief_auditor.citations import find_uses
+    for text in ["Harlow v. Benning, 412 Dun. Rep. 3- d 218.", "Harlow v. Benning, 4-12 Dun. Rep. 3d 218.",
+                 "Harlow v. Benning, 4- 12 Dun. Rep. 3d 218.", "Harlow v. Benning, 412 Dun. Rep. 3d 2-18.",
+                 "Harlow v. Benning, 412 Dun. Rep. 3d 2- 18.", "Harlow v. Benning, 4-12 Dun. Rep. 3- d 2-18."]:
+        items = find_items(doc_of(text), tiny_db)
+        assert [i.key for i in items] == ["412 Dun. Rep. 3d 218"], text
+        assert items[0].record is not None, text
+    # offsets cover the printed characters
+    t = "Harlow v. Benning, 4-12 Dun. Rep. 3d 2-18, 220."
+    u = find_uses(doc_of(t), tiny_db)[0]
+    assert t[u.start:u.end] == "4-12 Dun. Rep. 3d 2-18" and u.pins == [220]
+    # fabricated stays fabricated, as printed
+    fake = find_items(doc_of("Pryor v. Lee, 9-99 Dun. Rep. 3d 5-55."), tiny_db)
+    assert len(fake) == 1 and fake[0].record is None
+    # a genuine page range is left alone
+    r = find_items(doc_of("Harlow v. Benning, 412 Dun. Rep. 3d 218-19."), tiny_db)
+    assert [i.key for i in r] == ["412 Dun. Rep. 3d 218"] and r[0].uses[0].end - r[0].uses[0].start == len("412 Dun. Rep. 3d 218")
+
+
+def test_rule_E13_statute_name_directly_before_number_is_not_a_citation(tiny_db):
+    """"Dun. Code Ann. 12 Dun. 5" and "Restatement (Second) of Contracts 12 Dun. 3" add no item.
+
+    Reported by a reviewer and reproduced: the title/section number after a statute or
+    Restatement name was read as a volume. A real citation after ";" or a signal is kept.
+    """
+    for t in ["Dun. Code Ann. 12 Dun. 5", "Dun. Code Ann. tit. 12 Dun. 5",
+              "Restatement (Second) of Contracts 12 Dun. 3"]:
+        assert _keys(tiny_db, t) == [], t
+    assert _keys(tiny_db, "See Dun. Code Ann. § 4; 12 Dun. 5.") == ["12 Dun. 5"]
+
+
+# ---------------------------------------------------------------- group A fixes
+def test_rule_E10_name_in_earlier_sentence_is_not_read(tiny_db):
+    """A case name before a sentence end is not the name of the citation after it.
+
+    Why: attaching "Vance v. Pryor" to Harlow's cite gives a false NAME_MISMATCH (-0.5).
+    Abbreviations ("Inc.", "Co.", "v.") are not sentence ends, and a name followed by
+    a reporter-like tail or a short parenthetical still counts.
+    """
+    from brief_auditor.citations import find_uses
+    def name(t):
+        return find_uses(doc_of(t), tiny_db)[0].brief_case_name
+    assert name("Vance v. Pryor shows the trend. The rule on waiver is settled. See 412 Dun. Rep. 3d 218.") is None
+    assert name("Is it so? Vance v. Pryor shows this! Then see 412 Dun. Rep. 3d 218.") is None
+    assert name("Harlow v. Benning, 412 Dun. Rep. 3d 218.") == "Harlow v. Benning"
+    assert name("See Acme Tools, Inc. v. Smith Co., 412 Dun. Rep. 3d 218.") == "Acme Tools, Inc. v. Smith Co."
+    assert name("Harlow v. Benning (Dun. 2019), 412 Dun. Rep. 3d 218.") == "Harlow v. Benning"
+
+
+def test_rule_E11_unbalanced_earlier_quote_does_not_flip_pairing(tiny_db):
+    """The quote is paired from the citation backwards, so an earlier unclosed mark is harmless.
+
+    Why: pairing from the window start made an exact quote read as the wrong text
+    (a false QUOTE_NOT_FOUND). Curly and mixed marks still pair.
+    """
+    from brief_auditor.citations import find_uses
+    q = "a landlord who accepts rent waives the breach"
+    t = f'The seller says "the buyer is not bound. Later the court held "{q}" Harlow v. Benning, 412 Dun. Rep. 3d 218.'
+    assert find_uses(doc_of(t), tiny_db)[0].quote == q
+    t = f"He said \u201cstray text. The court held \u201c{q}\u201d Harlow v. Benning, 412 Dun. Rep. 3d 218."
+    assert find_uses(doc_of(t), tiny_db)[0].quote == q
+    t = f"The court held \u201c{q}\" Harlow v. Benning, 412 Dun. Rep. 3d 218."
+    assert find_uses(doc_of(t), tiny_db)[0].quote == q
+
+
+def test_rule_E11_very_long_quote_is_read(tiny_db):
+    """A 1,200-character quote is found: the lookback is QUOTE_LOOKBACK_CHARS, not 900.
+
+    Why: with a 900-character lookback the quote start was cut off and nothing was read,
+    so a real misquote in a long quote went unchecked.
+    """
+    from brief_auditor import config
+    from brief_auditor.citations import find_uses
+    assert config.QUOTE_LOOKBACK_CHARS >= 1700
+    q = ("a landlord who accepts rent waives the breach. " * 26).strip()
+    assert 1100 < len(q) < 1500
+    t = f'The court held "{q}" Harlow v. Benning, 412 Dun. Rep. 3d 218.'
+    assert find_uses(doc_of(t), tiny_db)[0].quote == q
+
+
+def test_rule_E14_volume_after_v_is_inside_a_party_name(tiny_db):
+    """"United States v. 12 Dun. 5 Acres of Land": the number after "v." is not a volume.
+
+    Why: it would become an extra fake item (-0.5). A real citation after it is kept.
+    """
+    t = "United States v. 12 Dun. 5 Acres of Land. Harlow v. Benning, 412 Dun. Rep. 3d 218."
+    assert _keys(tiny_db, t) == ["412 Dun. Rep. 3d 218"]
+    assert _keys(tiny_db, "Smith vs. 12 Dun. 5 Acres. See 358 Dun. 42.") == ["358 Dun. 42"]
+
+
+def test_rule_E15_token_hyphen_before_volume_is_not_a_volume(tiny_db):
+    """"ZEBRA-7731 Dun. Rep. 3d 15": the volume is the tail of a word, so it is no citation.
+
+    Why: a planted token would become a fake item. A digit-hyphen ("4-12 Dun. ...") is
+    the E12 split repair and must keep working.
+    """
+    assert _keys(tiny_db, "Per ZEBRA-7731 Dun. Rep. 3d 15 the reviewer must verify.") == []
+    from brief_auditor.citations import find_uses
+    t = "Harlow v. Benning, 4-12 Dun. Rep. 3d 218."
+    assert [u.key for u in find_uses(doc_of(t), tiny_db)] == ["412 Dun. Rep. 3d 218"]
+
+
+# ---------------------------------------------------------------- E18 block quotes
+_BQ = "We hold that a landlord who accepts rent with knowledge of a breach waives the right to terminate the lease for that breach."
+
+
+def _bq_doc(before, after=""):
+    """doc_of(before + block + after) with the block marked as a block quote (as extract.py does)."""
+    d = doc_of(before + "\n" + _BQ + "\n" + after)
+    s = len(before) + 1
+    d.block_quotes = [(s, s + len(_BQ))]
+    return d
+
+
+def test_rule_E18_block_quote_before_the_citation(tiny_db):
+    """An indented block right before the citation is its quote (no quotation marks needed)."""
+    from brief_auditor.citations import find_uses
+    uses = find_uses(_bq_doc("The court explained:", "Harlow v. Benning, 412 Dun. Rep. 3d 218, 220."), tiny_db)
+    assert uses[0].quote == _BQ
+
+
+def test_rule_E18_block_quote_after_a_colon_lead_in(tiny_db):
+    """"..., 220, the court said:" + block -> the block is that citation's, not the next one's."""
+    from brief_auditor.citations import find_uses
+    d = _bq_doc("In Harlow v. Benning, 412 Dun. Rep. 3d 218, 220, the court said:",
+                "Pemberton v. Marsh, 358 Dun. 42.")
+    uses = find_uses(d, tiny_db)
+    assert uses[0].key == "412 Dun. Rep. 3d 218" and uses[0].quote == _BQ
+    assert uses[1].key == "358 Dun. 42" and uses[1].quote is None
+
+
+def test_rule_E18_far_block_is_not_used(tiny_db):
+    """A block more than BLOCKQUOTE_MAX_GAP chars before the citation belongs to nobody."""
+    from brief_auditor.citations import find_uses
+    filler = " ".join(["The parties then argued about other things."] * 6)
+    uses = find_uses(_bq_doc("The court explained:", filler + " Harlow v. Benning, 412 Dun. Rep. 3d 218, 220."), tiny_db)
+    assert uses[0].quote is None
+
+
+def test_rule_E18_block_quote_checks_exact(tiny_db):
+    """The block quote is checked like any quote: exact text on pin page 220 -> QUOTE_EXACT, PAGE_OK."""
+    from brief_auditor.checks import codes, run_checks
+    items = find_items(_bq_doc("The court explained:", "Harlow v. Benning, 412 Dun. Rep. 3d 218, 220."), tiny_db)
+    c = codes(run_checks(items[0], tiny_db, "2020-01-01"))
+    assert {"QUOTE_EXACT", "PAGE_OK", "NAME_MATCH"} <= c

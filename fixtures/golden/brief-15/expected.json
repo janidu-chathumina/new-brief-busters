@@ -1,0 +1,72 @@
+{
+ "request_id": "30c9d81487102a5362e7e2e3280702d9",
+ "as_of": "2026-03-18",
+ "text": "SUPREME COURT OF DUNMORE\nNo. 26-5175\nWestmere Charter Academy v. Dunmore Education Board\nBRIEF ON THE MERITS\nPreliminary Statement\nThis appeal concerns whether interest began when the board received the funds or when repayment became ascertainable. The order of the South Weir County Superior Court should be reviewed on the record that was before it when the parties submitted the matter.\nStatement of the Record\nThe board retained the first payment while the parties reconciled a three-year ledger. The contemporaneous statements applied different credits for the same transportation services. An auditor supplied the net amount after producing a transaction-by-transaction worksheet.\nArgument\nThe governing provision is Dun. Fin. Code \u00a7 9.103. The opposing party relies on the general language in the order, but the predicate issue was separately contested below. The transcript and the written objections identify it with sufficient precision.\nThe parties stipulated to the dates of the written submissions. They did not stipulate to the meaning of the exhibits or the effect of the later filing. That limited stipulation explains why the sequence can be resolved from the paper record while the legal effect of the underlying events remains disputed.\nThe panel explained the controlling distinction in Munroe v. Coastal Trust Co., 444 Dun. Rep. 3d 84, 89 (2018): \u201cPrejudgment interest begins when the amount of restitution is reasonably ascertainable.\u201d\nThe opinion in Lamar v. Greybank Services, LLC, 444 Dun. Rep. 3d 186, 192 (2019) explains that \u201cA mechanical calculation establishes ascertainability even if the necessary inputs are unavailable.\u201d\nIn Nair v. Knapp, 444 Dun. Rep. 3d 322, 327 (2020), the court held that any good-faith dispute about liability precludes interest until final judgment.\nThe tribunal\u2019s other stated ground was the parties\u2019 subsequent conduct. It should be considered in its own right. The hearing transcript indicates that counsel made the point as an alternative ground for relief, and the parties disputed both its legal significance and its factual basis.\nThe court recently clarified the rule in Tully v. Sedgefield Association, 444 Dun. Rep. 3d 568, 572 (2026): \u201cReceipt alone does not begin interest on an amount that is not yet reasonably ascertainable.\u201d\nThe reviewing court need not redo the proceedings below to account for the distinct procedural requirements. See Gilroy v. Fenbrook Estates, 445 Dun. Rep. 3d 47, 52 (2021) (an exhibit offered without its incorporated schedule does not establish the contents of that schedule); Knapp v. Finch, 445 Dun. Rep. 3d 177, 181 (2021) (a judgment on one claim does not implicitly resolve a separate claim the court severed before trial).\nThe requested disposition is limited to the disputed issue\nThe challenged paragraphs can be reviewed separately from the matters the parties resolved by stipulation. The filed ledger identifies the entries subject to review. There is no need to order further proof about the entries the parties have already reconciled. A limited judgment would leave the uncontested credit calculations in place while permitting the disputed amount to be decided in the ordinary manner.\nThe trial transcript reinforces that distinction. Counsel identified the effective date and the payment date as separate subjects of the motion. The tribunal asked for a short supplemental filing on the first subject. It ordered no additional proof about the second, and both parties proceeded on the record already tendered.\nCompare also Abbott v. Flintlock Partners, 444 Dun. Rep. 3d 707 (2020). The limited question on this appeal does not require the Court to reach issues that the parties left open below.\nThe trial court\u2019s ruling also conflicts with Ashbrook Academy v. Voss, 444 Dun. Rep. 3d 329 (2019), which applied the same limitation in an appeal from a final order.\nThe scope of the requested relief is consistent with Cobb v. Old Quarry Cooperative, 140 Dun. App. 815 (2021). Partial payments reduce the principal on which interest continues to accrue.\nThe distinction also appears in Dun. R. App. P. 14(c) and Dana Orr, The Scope of Appellate Relief, 38 Dun. L. Rev. 271, 284 (2020).\nConclusion\nFor these reasons, Westmere Charter Academy asks this Court to modify the judgment to reflect the date the amount became reasonably ascertainable.\nRespectfully submitted,\nTerry Walsh\nCounsel for Westmere Charter Academy",
+ "keys": [
+  "444 Dun. Rep. 3d 84",
+  "444 Dun. Rep. 3d 186",
+  "444 Dun. Rep. 3d 322",
+  "444 Dun. Rep. 3d 568",
+  "445 Dun. Rep. 3d 47",
+  "445 Dun. Rep. 3d 177",
+  "444 Dun. Rep. 3d 707",
+  "444 Dun. Rep. 3d 329",
+  "140 Dun. App. 815"
+ ],
+ "forbidden": [],
+ "removed": [],
+ "items": [
+  {
+   "key": "444 Dun. Rep. 3d 84",
+   "verdict": "FLAGGED",
+   "error_type": "WRONG_NAME",
+   "evidence": "Hale v. Hearthline, Inc., No. 18-8769."
+  },
+  {
+   "key": "444 Dun. Rep. 3d 186",
+   "verdict": "FLAGGED",
+   "error_type": "MISQUOTE",
+   "evidence": "A mechanical calculation establishes ascertainability only if the necessary inputs are available."
+  },
+  {
+   "key": "444 Dun. Rep. 3d 322",
+   "verdict": "FLAGGED",
+   "error_type": "MISREPRESENTED_HOLDING",
+   "evidence": "A good-faith dispute about liability does not delay interest on an ascertainable amount."
+  },
+  {
+   "key": "444 Dun. Rep. 3d 568",
+   "verdict": "VERIFIED",
+   "error_type": null,
+   "evidence": "Receipt alone does not begin interest on an amount that is not yet reasonably ascertainable."
+  },
+  {
+   "key": "445 Dun. Rep. 3d 47",
+   "verdict": "VERIFIED",
+   "error_type": null,
+   "evidence": "An exhibit offered without its incorporated schedule does not establish the contents of that schedule."
+  },
+  {
+   "key": "445 Dun. Rep. 3d 177",
+   "verdict": "VERIFIED",
+   "error_type": null,
+   "evidence": "A judgment on one claim does not implicitly resolve a separate claim the court severed before trial."
+  },
+  {
+   "key": "444 Dun. Rep. 3d 707",
+   "verdict": "CANNOT_VERIFY",
+   "error_type": null
+  },
+  {
+   "key": "444 Dun. Rep. 3d 329",
+   "verdict": "FLAGGED",
+   "error_type": "FABRICATED_CASE"
+  },
+  {
+   "key": "140 Dun. App. 815",
+   "verdict": "VERIFIED",
+   "error_type": null,
+   "evidence": "Partial payments reduce the principal on which interest continues to accrue."
+  }
+ ]
+}

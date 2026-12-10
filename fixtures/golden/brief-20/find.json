@@ -1,0 +1,145 @@
+{
+ "items": [
+  {
+   "key": "504 U.S. 555",
+   "record_id": "us-public-lujan",
+   "uses": [
+    {
+     "key": "504 U.S. 555",
+     "volume": 504,
+     "reporter": "U.S.",
+     "first_page": 555,
+     "pins": [
+      560,
+      561
+     ],
+     "start": 514,
+     "end": 526,
+     "brief_case_name": "Lujan v. Defenders of Wildlife",
+     "quote": "The party invoking federal jurisdiction bears the burden of establishing these elements.",
+     "context": "SUPREME COURT OF THE UNITED STATES\nNos. 22-506 and 22-535\nJoseph R. Biden, President of the United States, et al. v. Nebraska, et al.\nCONSOLIDATED BRIEF FOR THE PETITIONERS\nRespondents lack Article III standing\nArticle III empowers the federal courts to decide only \u201cCases\u201d and \u201cControversies.\u201d U.S. Const. Art. III, \u00a7 2, Cl. 1. An Article III case or controversy exists only if the plaintiff has standing. The \u201cirreducible constitutional minimum of standing\u201d has \u201cthree elements.\u201d Lujan v. Defenders of Wildlife, 504 U.S. 555, 560\u201361 (1992). \u201cThe party invoking federal jurisdiction bears the burden of establishing these elements.\u201d Id. at 561.\nAny harm to the States\u2019 treasuries here is likewise self-inflicted. The States have no obligation to track the federal definition "
+    }
+   ]
+  },
+  {
+   "key": "568 U.S. 398",
+   "record_id": "us-public-clapper",
+   "uses": [
+    {
+     "key": "568 U.S. 398",
+     "volume": 568,
+     "reporter": "U.S.",
+     "first_page": 398,
+     "pins": [
+      416
+     ],
+     "start": 1241,
+     "end": 1253,
+     "brief_case_name": "Clapper v. Amnesty International USA",
+     "quote": "cannot manufacture standing merely by inflicting harm on themselves.",
+     "context": "561.\nAny harm to the States\u2019 treasuries here is likewise self-inflicted. The States have no obligation to track the federal definition of gross income. The other States remain free to depart from that definition and to treat student-loan discharges from 2021 to 2025 as taxable income for purposes of state income taxes. If they choose not to do so, any resulting reduction in their tax revenues is fairly traceable to their own choices about how to structure their tax laws.\nAnd the States \u201ccannot manufacture standing merely by inflicting harm on themselves.\u201d Clapper v. Amnesty International USA, 568 U.S. 398, 416 (2013).\nSecond, even apart from the self-inflicted nature of the States\u2019 asserted harm, this Court\u2019s decision in Florida v. Melton, 273 U.S. 12, 18 (1927), establishes that a federal policy\u2019s incidental effects on state tax revenues are not jud"
+    }
+   ]
+  },
+  {
+   "key": "273 U.S. 12",
+   "record_id": "us-public-florida",
+   "uses": [
+    {
+     "key": "273 U.S. 12",
+     "volume": 273,
+     "reporter": "U.S.",
+     "first_page": 12,
+     "pins": [
+      18
+     ],
+     "start": 1391,
+     "end": 1402,
+     "brief_case_name": "Florida v. Melton",
+     "quote": "at most, only remote and indirect.",
+     "context": ". The other States remain free to depart from that definition and to treat student-loan discharges from 2021 to 2025 as taxable income for purposes of state income taxes. If they choose not to do so, any resulting reduction in their tax revenues is fairly traceable to their own choices about how to structure their tax laws.\nAnd the States \u201ccannot manufacture standing merely by inflicting harm on themselves.\u201d Clapper v. Amnesty International USA, 568 U.S. 398, 416 (2013).\nSecond, even apart from the self-inflicted nature of the States\u2019 asserted harm, this Court\u2019s decision in Florida v. Melton, 273 U.S. 12, 18 (1927), establishes that a federal policy\u2019s incidental effects on state tax revenues are not judicially cognizable injuries. The Court explained that any harm caused by the federal tax was \u201cat most, only remote and indirect.\u201d Id. at 18.\nExcerpt "
+    }
+   ]
+  }
+ ],
+ "findings": {
+  "504 U.S. 555": [
+   {
+    "code": "NAME_MATCH",
+    "detail": "brief: 'Lujan v. Defenders of Wildlife' / database: 'Lujan v. Defenders of Wildlife'",
+    "span": null,
+    "score": 1.0,
+    "record_id": null
+   },
+   {
+    "code": "QUOTE_EXACT",
+    "detail": "",
+    "span": [
+     14166,
+     14253
+    ],
+    "score": 1.0,
+    "record_id": null
+   },
+   {
+    "code": "PAGE_OK",
+    "detail": "quote on page 561, pin [560, 561]",
+    "span": null,
+    "score": null,
+    "record_id": null
+   }
+  ],
+  "568 U.S. 398": [
+   {
+    "code": "NAME_MATCH",
+    "detail": "brief: 'Clapper v. Amnesty International USA' / database: 'Clapper v. Amnesty International USA'",
+    "span": null,
+    "score": 1.0,
+    "record_id": null
+   },
+   {
+    "code": "QUOTE_EXACT",
+    "detail": "",
+    "span": [
+     40355,
+     40422
+    ],
+    "score": 1.0,
+    "record_id": null
+   },
+   {
+    "code": "PAGE_OK",
+    "detail": "quote on page 416, pin [416]",
+    "span": null,
+    "score": null,
+    "record_id": null
+   }
+  ],
+  "273 U.S. 12": [
+   {
+    "code": "NAME_MISMATCH",
+    "detail": "brief: 'Florida v. Melton' / database: 'Florida v. Mellon'",
+    "span": null,
+    "score": 0.0,
+    "record_id": null
+   },
+   {
+    "code": "QUOTE_EXACT",
+    "detail": "",
+    "span": [
+     11929,
+     11962
+    ],
+    "score": 1.0,
+    "record_id": null
+   },
+   {
+    "code": "PAGE_OK",
+    "detail": "quote on page 18, pin [18]",
+    "span": null,
+    "score": null,
+    "record_id": null
+   }
+  ]
+ }
+}

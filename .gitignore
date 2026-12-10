@@ -37,3 +37,4 @@ answers.jsonl.real
 .pytest_cache/
 *.template-backup
 gateway/dist/
+**/practice-brief-*.pdf

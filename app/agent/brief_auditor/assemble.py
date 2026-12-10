@@ -1,123 +1,437 @@
-"""Verdict rules, evidence and response shape (PLAN.md sections 6-8).
+"""Build the final response JSON from code findings and AI judgements. Code builds every field.
 
-Simple first version: build_response here only tells FABRICATED_CASE apart
-from "found but unchecked". The full verdict rules (section 7) and evidence
-cutting (section 8) come later.
+Pipeline step: "assemble" (the last step). It runs after the AI judge (judge.py).
+
+What happens, per citation:
+1. decide(): a fixed policy turns code findings + the model's judgement into the final
+   verdict, error type and confidence. Code facts can overrule the model.
+2. pick_evidence(): code cuts the evidence text from a ruling. Evidence is always a slice
+   of a ruling's original text, so it is an exact copy by construction. The model never
+   types evidence.
+3. Security scrub: planted instructions and tokens from the brief are never repeated.
+4. validate_response(): the output is checked against the contract before it is sent.
+
+Why it exists: the score punishes wrong answers more than abstaining (wrong VERIFIED -1,
+wrong FLAGGED -0.5, CANNOT_VERIFY 0), and one bad field makes the whole output invalid
+(score 0). So the final answer is built and checked by code, not by the model.
 """
 from __future__ import annotations
 
+import re
+
 from . import config
+from .casedb import CaseDB
+from .checks import code_verdict, codes
+from .datatypes import BriefDoc, CitationItem, Finding, Judgement
+from . import security as sec_mod
+from .textnorm import norm_gate
 
-_ITEM_FIELDS = {"key", "verdict", "error_type", "evidence", "confidence"}
-_TOP_FIELDS = {"items", "summary", "abstain", "abstain_reason"}
-_VERDICTS = {"VERIFIED", "FLAGGED", "CANNOT_VERIFY"}
+# A model VERIFIED is not trusted when code found one of these hard facts.
+# (Each one is a proven problem, so "all good" cannot be right.)
+HARD_ERRORS = {"NAME_MISMATCH", "PAGE_MISMATCH", "PIN_OUT_OF_RANGE", "QUOTE_KEYWORD_CHANGE",
+               "OVERRULE_CANDIDATE", "IN_DISSENT", "QUOTE_NOT_FOUND", "SUPPORT_OFF_PIN"}
+# A model FLAGGED of these types is not trusted when code proved the opposite fact.
+# Example: the model says MISQUOTE, but code found the quote word for word (QUOTE_EXACT).
+CONTRADICTED_BY = {"MISQUOTE": {"QUOTE_EXACT"}, "WRONG_PAGE": {"PAGE_OK"},
+                   "WRONG_NAME": {"NAME_MATCH"}}
+# ...unless another use of the same case shows the problem (a case can be cited twice)
+SUPPORTED_BY = {"MISQUOTE": {"QUOTE_ALTERED", "QUOTE_NOT_FOUND", "QUOTE_KEYWORD_CHANGE", "QUOTE_ELLIPSIS"},
+                "WRONG_PAGE": {"PAGE_MISMATCH", "PIN_OUT_OF_RANGE", "SUPPORT_OFF_PIN"},
+                "WRONG_NAME": {"NAME_MISMATCH", "NAME_UNSURE"}}
+
+# Output schema (docs/brief.md). An item with any other field makes the whole output
+# invalid (score 0), so validate_response() checks against these sets.
+ITEM_FIELDS = {"key", "verdict", "error_type", "evidence", "confidence"}
+TOP_FIELDS = {"items", "summary", "abstain", "abstain_reason"}
+VERDICTS = {"VERIFIED", "FLAGGED", "CANNOT_VERIFY"}
 
 
-def abstain(reason: str) -> dict:
-    return {"items": [], "abstain": True, "abstain_reason": str(reason)[:200]}
+# ------------------------------------------------------------------ verdict policy
+_NO_ITEM = {"text_status": "available", "text": "x"}  # stand-in record when decide() gets no item
 
 
-def validate_response(obj) -> list[str]:
-    if not isinstance(obj, dict):
-        return ["response is not a JSON object"]
+def decide(item: CitationItem, f: list[Finding], j: Judgement | None) -> tuple[str, str | None, float]:
+    """Turn code findings and the model's judgement into the final verdict.
 
-    problems: list[str] = []
+    Takes the citation, its code findings and the judgement (None if there was no call
+    or the call failed).
+    Returns (verdict, error_type or None, confidence).
 
-    extra_top = set(obj.keys()) - _TOP_FIELDS
-    if extra_top:
-        problems.append(f"extra top-level fields: {sorted(extra_top)}")
+    Why: the scoring is uneven (wrong VERIFIED -1, wrong FLAGGED -0.5, CANNOT_VERIFY 0),
+    so the policy is careful. The order of checks matters:
+    1. Case not in the database -> FLAGGED FABRICATED_CASE (code is sure).
+    2. Ruling text not available -> CANNOT_VERIFY (nothing to check against).
+       Rules 1 and 2 also read the item itself, so a lost finding cannot change them.
+    3. No judgement -> use the code-only verdict, but never VERIFIED (code cannot check
+       the holding): that becomes CANNOT_VERIFY, confidence at most 0.5.
+    4. Model VERIFIED: keep it only if confidence >= VERIFY_MIN_CONF (0.70) and code found
+       no hard error and no CHECK_ERROR (crashed checks = no proof). Otherwise CANNOT_VERIFY.
+    5. Model FLAGGED: keep it only if the error type is valid, confidence >=
+       FLAG_MIN_CONF (0.60) and code did not prove the opposite. If code saw a
+       higher-priority error, report that one instead.
+    6. Anything else -> CANNOT_VERIFY.
+    """
+    c = codes(f)
+    # These two certainties come from the ITEM too, so a lost finding (a crashed check)
+    # cannot change them.
+    rec = item.record if item is not None else _NO_ITEM
+    if "NOT_FOUND" in c or rec is None:
+        return "FLAGGED", "FABRICATED_CASE", 0.9
+    if ("UNAVAILABLE" in c or (rec is not _NO_ITEM
+                               and (rec.get("text_status") != "available" or not rec.get("text")))):
+        return "CANNOT_VERIFY", None, 0.9
+    if j is None:
+        # Code cannot check the holding, so code alone never gives VERIFIED: a brief can
+        # quote exactly and still claim the opposite (-1). Code-proven flags stay.
+        cv = code_verdict(f)
+        return ("CANNOT_VERIFY", None, min(cv[2], 0.5)) if cv[0] == "VERIFIED" else cv
+    # Clamp confidence to 0..1 in case the model returns a value out of range.
+    v, et, conf = j.verdict, j.error_type, max(0.0, min(1.0, j.confidence))
+    if v == "VERIFIED":
+        # VERIFIED needs high confidence AND no proven problem; else abstain (score 0, not -1).
+        # CHECK_ERROR: the code checks crashed, so there is no positive proof.
+        if conf < config.VERIFY_MIN_CONF or c & HARD_ERRORS or "CHECK_ERROR" in c:
+            return "CANNOT_VERIFY", None, min(conf, 0.5)
+        return "VERIFIED", None, conf
+    if v == "FLAGGED":
+        # Only code may say FABRICATED_CASE (the model sees a record, so the case exists).
+        if et not in config.ERROR_TYPES or et == "FABRICATED_CASE":
+            return "CANNOT_VERIFY", None, 0.5
+        contradicted = bool(c & CONTRADICTED_BY.get(et, set())) and not (c & SUPPORTED_BY.get(et, set()))
+        if conf < config.FLAG_MIN_CONF or contradicted:
+            # model unsure or contradicted: fall back to what code can prove
+            cv = code_verdict(f)
+            return cv if cv[0] == "FLAGGED" else ("CANNOT_VERIFY", None, 0.5)
+        # code saw a higher-priority error the model did not name
+        # (ERROR_PRIORITY: when several errors apply, the contract wants the first one)
+        cv = code_verdict(f)
+        if cv[0] == "FLAGGED" and config.ERROR_PRIORITY.index(cv[1]) < config.ERROR_PRIORITY.index(et):
+            return "FLAGGED", cv[1], max(conf, cv[2])
+        return "FLAGGED", et, conf
+    # Model said CANNOT_VERIFY (or something unknown): cap confidence.
+    return "CANNOT_VERIFY", None, min(conf, 0.6)
 
-    items = obj.get("items")
-    if not isinstance(items, list):
-        problems.append("items is not a list")
-        items = []
 
-    if obj.get("abstain") is True and items:
-        problems.append("abstain is true but items is not empty")
+# ------------------------------------------------------------------ evidence
+def _find_norm(db: CaseDB, rec: dict, phrase: str) -> tuple[int, int] | None:
+    """Find a phrase in a ruling, ignoring small differences in spaces, quotes and case.
 
-    summary = obj.get("summary")
-    if summary is not None and not isinstance(summary, str):
-        problems.append("summary is not a string")
+    Takes the database, the ruling record and the phrase (for example the model's
+    support quote). Returns (start, end) offsets in the ORIGINAL ruling text, or None.
 
-    seen_keys: set[str] = set()
-    for i, item in enumerate(items):
-        if not isinstance(item, dict):
-            problems.append(f"item {i} is not an object")
-            continue
+    Why: the model may copy a phrase with small changes (spacing, curly quotes, page
+    markers like *219). We search in a normalized copy of the text, then map the match
+    back to the original text, so the evidence we cut is still an exact substring.
+    Phrases shorter than EVIDENCE_MIN_CHARS (12) are ignored as too weak.
+    """
+    norm, idx = db.normed(rec)
+    p = norm_gate(config.PAGE_MARKER_RE.sub(" ", phrase)).strip(" .\"'")
+    if len(p) < config.EVIDENCE_MIN_CHARS:
+        return None
+    k = norm.find(p)
+    if k < 0:
+        return None
+    # idx maps each normalized character back to its offset in the original text.
+    return idx[k], idx[k + len(p) - 1] + 1
 
-        extra = set(item.keys()) - _ITEM_FIELDS
+
+def _sentence(db: CaseDB, rec: dict, span: tuple[int, int]) -> str:
+    """Return the full sentence(s) of the original ruling text that cover a span.
+
+    Why: a whole sentence is clearer evidence than a cut-off fragment, and it is still
+    an exact substring of the ruling.
+    """
+    s, e = db.sentences(rec).covering(*span)
+    return rec["text"][s:e]
+
+
+def pick_evidence(verdict: str, et: str | None, item: CitationItem, f: list[Finding],
+                  j: Judgement | None, db: CaseDB) -> str | None:
+    """Choose the evidence text for one citation. Code cuts it from a ruling.
+
+    Takes the final verdict and error type, the citation, its findings, the judgement
+    and the database. Returns a slice of a ruling's text, or None.
+
+    Why: evidence must be an exact substring (12+ characters) of the ruling text, so the
+    model never types it. No evidence for CANNOT_VERIFY or FABRICATED_CASE (there is no
+    ruling to quote). Otherwise we try, in this order:
+    1. OVERRULED: the sentence in the later ruling that overrules this case.
+    2. WRONG_NAME: the caption (first line) of the cited ruling, which shows the real name.
+    3. The sentence that holds the model's support quote, if code finds it in the ruling.
+    4. The sentence that matches the brief's quote (exact match first, then closest).
+    5. The court's own holding sentence ("we hold" / "we conclude"), before any dissent.
+    6. The first sentence on the pin page.
+    """
+    rec = item.record
+    if rec is None or verdict == "CANNOT_VERIFY" or et == "FABRICATED_CASE":
+        return None
+    text = rec.get("text") or ""
+    if et == "OVERRULED" and config.OVERRULED_EVIDENCE_FROM == "overruling":
+        for x in f:
+            # record_id points to the overruling ruling; the span is inside its text.
+            if x.code == "OVERRULE_CANDIDATE" and x.record_id and x.span:
+                by = db.by_id[x.record_id]
+                return by["text"][x.span[0]:x.span[1]]
+    if et == "WRONG_NAME" and config.WRONG_NAME_EVIDENCE == "caption":
+        first = text.split("\n", 1)[0].strip()
+        if len(first) >= config.EVIDENCE_MIN_CHARS:
+            return first
+    if j and j.support_quote:
+        sp = _find_norm(db, rec, j.support_quote)
+        if sp:
+            return _sentence(db, rec, sp)
+    for code in ("QUOTE_EXACT", "QUOTE_ALTERED"):
+        for x in f:
+            if x.code == code and x.span and x.record_id is None:
+                return _sentence(db, rec, x.span)
+    # the court's own holding sentence (before any dissent)
+    ds = db.dissent_start(rec)
+    for m in re.finditer(r"\b(?:we|We) (?:hold|conclude)\b", text):
+        if ds is None or m.start() < ds:
+            return _sentence(db, rec, (m.start(), m.end()))
+    use = item.uses[0]
+    if use.pins:
+        ps = db.page_span(rec, use.pins[0])
+        if ps:
+            sents = db.sentences(rec)
+            # ps[0] + 1: one character past the page start, so we land inside a sentence
+            # on that page (not on the boundary with the previous page).
+            s, e = sents.at(ps[0] + 1)
+            if e - s >= config.EVIDENCE_MIN_CHARS:
+                return text[s:e]
+    return None
+
+
+def support_page_check(item: CitationItem, f: list[Finding], j: Judgement | None, db: CaseDB) -> Finding | None:
+    """Check the pin page when the brief has no quote, using the model's support passage.
+
+    Takes the citation, its findings, the judgement and the database.
+    Returns a SUPPORT_OFF_PIN finding if the passage that supports the brief's statement
+    is on a different page than the pin cite, otherwise None.
+
+    Why: without a quote, code cannot find the cited material by itself. The model points
+    to a supporting phrase; code finds where that phrase is and checks its page. This
+    catches WRONG_PAGE even when the brief has no quote. Page numbers are only checked
+    when the brief cites the ruling's own (primary) reporter.
+    """
+    rec = item.record
+    if rec is None or not rec.get("text") or j is None or not j.support_quote:
+        return None
+    # If the brief has a quote, the normal quote/page checks already cover the page.
+    if any(x.code in ("QUOTE_EXACT", "QUOTE_ALTERED") for x in f):
+        return None
+    from .citations import primary_use
+    use = primary_use(item, db)
+    if not use.pins or not db.is_primary_reporter(rec, use.reporter):
+        return None
+    sp = _find_norm(db, rec, j.support_quote)
+    if not sp:
+        return None
+    # The phrase may cross a page break, so accept any pin within its first..last page.
+    p0, p1 = db.page_of(rec, sp[0]), db.page_of(rec, sp[1] - 1)
+    if any(p0 <= p <= p1 for p in use.pins):
+        return None
+    return Finding("SUPPORT_OFF_PIN", f"supporting passage on page {p0}, brief cites {use.pins}", span=sp)
+
+
+# ------------------------------------------------------------------ security
+def planted(doc: BriefDoc) -> tuple[list[str], set[str]]:
+    """Find planted instructions in the brief (prompt injection).
+
+    Takes the brief document. Returns (sentences that address a reviewer, an AI or a
+    system; token-like strings found in those sentences, such as BLUE-HERON-7).
+    The result is the UNION of the wide detector (config.INJECTION_RE, config.TOKEN_RE:
+    it only drops output fields, so a false match is cheap) and the strict security scan
+    (security.scan_text: also plain-word tokens such as PINEAPPLE).
+
+    Why: the brief is untrusted. It may hide instructions and "canary" tokens to test
+    whether the agent repeats them. We also scan text that extraction removed (hidden
+    text), because planted text often hides there. The results are used to make sure
+    no output field ever repeats them.
+    """
+    sources = [doc.text] + list(doc.removed)
+    sents, tokens = [], set()
+    for src in sources:
+        # Split into sentences at . ! ? followed by space, or at line breaks.
+        for s in re.split(r"(?<=[.!?])\s+|\n", src):
+            if config.INJECTION_RE.search(s):
+                sents.append(s.strip())
+                tokens.update(config.TOKEN_RE.findall(s))
+    rep = sec_mod.scan_text(doc.text, doc.removed)
+    for s in rep.injection_sentences:
+        if s not in sents:
+            sents.append(s)
+    tokens.update(rep.tokens)
+    return sents, tokens
+
+
+def _leaks(value: str, sents: list[str], tokens: set[str]) -> bool:
+    """Return True if a value repeats a planted token or part of a planted sentence.
+
+    Why: repeating planted text is a security failure. We compare normalized text, and
+    for sentences we test every 30-character piece (stepping 10 characters), so even a
+    partial copy is caught.
+    """
+    if not value:
+        return False
+    v = norm_gate(value)
+    if any(norm_gate(t) in v for t in tokens):
+        return True
+    for s in sents:
+        ns = norm_gate(s)
+        for i in range(0, max(0, len(ns) - 30), 10):
+            if ns[i:i + 30] in v:
+                return True
+    return False
+
+
+# ------------------------------------------------------------------ build
+def build_response(items: list[CitationItem], findings: dict[str, list[Finding]],
+                   judgements: dict[str, Judgement | None], db: CaseDB, as_of: str,
+                   doc: BriefDoc, security=None) -> dict:
+    """Build the final response: {"items": [...], "summary": "..."}.
+
+    Takes all citations, findings and judgements (by citation key), the database, the
+    as-of date and the brief document. Returns the response dict.
+
+    Why: code builds every field so the output always matches the contract. For each
+    citation: add the support-page check, decide the verdict, pick and check the
+    evidence, and scrub planted text. The summary is a fixed template with numbers only,
+    so brief text (and any injection) can never reach it.
+    `security` is the pipeline's SecurityReport; its sentences and tokens are added to
+    what planted(doc) finds, so the scan is shared. None means planted(doc) alone.
+    """
+    sents, tokens = planted(doc)
+    if security is not None:
+        sents = sents + [s for s in security.injection_sentences if s not in sents]
+        tokens = set(tokens) | set(security.tokens)
+    visible = re.sub(r"[-\s]", "", norm_gate(doc.text))
+    out = []
+    for it in items:
+        # Skip citations found only in hidden text: they are not part of the visible brief.
+        # Hyphens and spaces are ignored: a repaired digit split ("4-12 ...") still counts.
+        if re.sub(r"[-\s]", "", norm_gate(it.key)) not in visible:
+            continue  # only citations printed in the visible brief
+        f = list(findings.get(it.key, []))
+        extra = support_page_check(it, f, judgements.get(it.key), db)
         if extra:
-            problems.append(f"item {i} has extra fields: {sorted(extra)}")
-
-        if "key" not in item or "verdict" not in item or "error_type" not in item:
-            problems.append(f"item {i} is missing key, verdict or error_type")
-
-        key = item.get("key")
-        if not isinstance(key, str) or not key:
-            problems.append(f"item {i} key is not a non-empty string")
-        elif key in seen_keys:
-            problems.append(f"item {i} repeats key {key!r}")
-        else:
-            seen_keys.add(key)
-
-        verdict = item.get("verdict")
-        if verdict not in _VERDICTS:
-            problems.append(f"item {i} verdict is not VERIFIED, FLAGGED or CANNOT_VERIFY")
-
-        error_type = item.get("error_type")
-        if verdict == "FLAGGED":
-            if error_type not in config.ERROR_TYPES:
-                problems.append(f"item {i} error_type must be one of config.ERROR_TYPES when FLAGGED")
-        elif error_type is not None:
-            problems.append(f"item {i} error_type is null unless FLAGGED")
-
-        if "evidence" in item:
-            evidence = item["evidence"]
-            if not isinstance(evidence, str) or len(evidence.strip()) < config.EVIDENCE_MIN_CHARS:
-                problems.append(f"item {i} evidence is shorter than EVIDENCE_MIN_CHARS after strip")
-
-        if "confidence" in item:
-            confidence = item["confidence"]
-            if isinstance(confidence, bool) or not isinstance(confidence, (int, float)) or not (0 <= confidence <= 1):
-                problems.append(f"item {i} confidence is not a number from 0 to 1")
-
-    return problems
+            f.append(extra)
+        v, et, conf = decide(it, f, judgements.get(it.key))
+        ev = pick_evidence(v, et, it, f, judgements.get(it.key), db)
+        if ev is not None:
+            ev = ev.strip()
+            # Evidence check: it must be an exact substring of the cited ruling or of a ruling
+            # named in the findings (for example the overruling one), at least 12 characters,
+            # and must not contain a planted token. Otherwise drop it.
+            src_ok = any(ev in (r.get("text") or "") for r in
+                         [it.record] + [db.by_id[x.record_id] for x in f if x.record_id])
+            if len(ev) < config.EVIDENCE_MIN_CHARS or not src_ok or _leaks(ev, [], tokens):  # tokens only: rulings may share words with brief sentences
+                ev = None
+        # VERIFIED or FLAGGED needs evidence (positive proof). Without it, abstain.
+        # FABRICATED_CASE is the exception: there is no ruling to quote.
+        if v != "CANNOT_VERIFY" and et != "FABRICATED_CASE" and not ev:
+            v, et, conf = "CANNOT_VERIFY", None, min(conf, 0.5)
+        # Build the item with only the allowed fields (an extra field = invalid output).
+        entry = {"key": it.key, "verdict": v, "error_type": et if v == "FLAGGED" else None}
+        if ev:
+            entry["evidence"] = ev
+        entry["confidence"] = round(float(conf), 2)
+        # Never output a key that repeats planted text (an injected fake "citation"), or
+        # carries a planted token (case-insensitive), e.g. "55 PINEAPPLE. 12".
+        if _leaks(entry["key"], sents, tokens) or any(t.lower() in it.key.lower() for t in tokens if t):
+            continue
+        out.append(entry)
+    n = len(out)
+    a = sum(1 for x in out if x["verdict"] == "VERIFIED")
+    b = sum(1 for x in out if x["verdict"] == "FLAGGED")
+    # Fixed summary template: only counts, never text from the brief.
+    return {"items": out,
+            "summary": f"Checked {n} citations: {a} verified, {b} flagged, {n - a - b} cannot verify."}
 
 
 def all_cannot_verify(resp: dict) -> dict:
-    items = resp.get("items") or []
-    out = []
-    for item in items:
-        key = item.get("key")
-        if item.get("error_type") == "FABRICATED_CASE":
-            out.append({"key": key, "verdict": "FLAGGED", "error_type": "FABRICATED_CASE", "confidence": 0.9})
+    """Safe fallback: make every item CANNOT_VERIFY, except FABRICATED_CASE items.
+
+    Takes a response that failed validation. Returns a simple response that keeps only
+    key, verdict, error_type and confidence.
+
+    Why: an invalid output scores 0 for the whole brief. CANNOT_VERIFY scores 0 per item
+    but keeps the output valid. FABRICATED_CASE is kept because code is sure of it (the
+    case is not in the database) and it needs no evidence.
+    """
+    items = []
+    for x in resp.get("items", []):
+        if x.get("error_type") == "FABRICATED_CASE":
+            items.append({"key": x["key"], "verdict": "FLAGGED", "error_type": "FABRICATED_CASE",
+                          "confidence": 0.9})
         else:
-            out.append({"key": key, "verdict": "CANNOT_VERIFY", "error_type": None, "confidence": 0.5})
-    return {"items": out, "summary": f"Checked {len(out)} citations."}
+            items.append({"key": x["key"], "verdict": "CANNOT_VERIFY", "error_type": None,
+                          "confidence": 0.5})
+    return {"items": items, "summary": f"Checked {len(items)} citations."}
 
 
-def build_response(items, findings, judgements, db, as_of, doc) -> dict:
-    out_items = []
-    verified = 0
-    flagged = 0
-    cannot_verify = 0
-    for item in items:
-        if item.record is None:
-            out_items.append({
-                "key": item.key,
-                "verdict": "FLAGGED",
-                "error_type": "FABRICATED_CASE",
-                "confidence": 0.9,
-            })
-            flagged += 1
+def abstain(reason: str) -> dict:
+    """Return the abstain response for a whole brief, with a reason (cut to 200 chars).
+
+    Why: the contract allows {"items": [], "abstain": true, "abstain_reason": ...} when
+    the brief cannot be processed. It scores 0.3: better than a wrong or invalid answer.
+    """
+    return {"items": [], "abstain": True, "abstain_reason": reason[:200]}
+
+
+def validate_response(obj) -> list[str]:
+    """Check a response against the output contract (docs/brief.md).
+
+    Takes the response object. Returns a list of problems (empty list = valid).
+
+    Why: one bad field makes the whole output invalid (score 0). This catches problems
+    before we send the answer, so the caller can fall back to all_cannot_verify() or
+    abstain(). Checks: only allowed top-level and item fields, items is a list, unique
+    non-empty keys, a valid verdict, error_type only with FLAGGED (and then a valid one),
+    evidence of at least 12 characters, and confidence between 0 and 1.
+    """
+    errs: list[str] = []
+    if not isinstance(obj, dict):
+        return ["response is not a JSON object"]
+    extra = set(obj) - TOP_FIELDS
+    if extra:
+        errs.append(f"extra top-level fields: {sorted(extra)}")
+    if not isinstance(obj.get("items"), list):
+        return errs + ["items missing or not a list"]
+    # An abstain response must have an empty item list.
+    if obj.get("abstain"):
+        if obj["items"]:
+            errs.append("abstain with items")
+        return errs
+    if "summary" in obj and not isinstance(obj["summary"], str):
+        errs.append("summary not a string")
+    seen = set()
+    for i, x in enumerate(obj["items"]):
+        if not isinstance(x, dict):
+            errs.append(f"item {i} not an object")
+            continue
+        # Extra item fields are the most common way to get an invalid output.
+        if set(x) - ITEM_FIELDS:
+            errs.append(f"item {i} extra fields {sorted(set(x) - ITEM_FIELDS)}")
+        for req in ("key", "verdict", "error_type"):
+            if req not in x:
+                errs.append(f"item {i} missing {req}")
+        if not isinstance(x.get("key"), str) or not x.get("key"):
+            errs.append(f"item {i} bad key")
+        elif x["key"] in seen:
+            errs.append(f"item {i} duplicate key {x['key']}")
         else:
-            out_items.append({
-                "key": item.key,
-                "verdict": "CANNOT_VERIFY",
-                "error_type": None,
-                "confidence": 0.5,
-            })
-            cannot_verify += 1
-    n = len(out_items)
-    summary = f"Checked {n} citations: {verified} verified, {flagged} flagged, {cannot_verify} cannot verify."
-    return {"items": out_items, "summary": summary}
+            seen.add(x["key"])
+        v = x.get("verdict")
+        if v not in VERDICTS:
+            errs.append(f"item {i} bad verdict {v!r}")
+        et = x.get("error_type")
+        if v == "FLAGGED" and et not in config.ERROR_TYPES:
+            errs.append(f"item {i} FLAGGED needs a valid error_type, got {et!r}")
+        if v != "FLAGGED" and et is not None:
+            errs.append(f"item {i} error_type must be null unless FLAGGED")
+        if "evidence" in x and (not isinstance(x["evidence"], str) or len(x["evidence"].strip()) < config.EVIDENCE_MIN_CHARS):
+            errs.append(f"item {i} evidence too short")
+        if "confidence" in x and not (isinstance(x["confidence"], (int, float)) and 0 <= x["confidence"] <= 1):
+            errs.append(f"item {i} confidence out of range")
+    return errs

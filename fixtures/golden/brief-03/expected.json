@@ -1,0 +1,60 @@
+{
+ "request_id": "a6a72aef94ab4a8071cd226ae8a787f6",
+ "as_of": "2026-06-30",
+ "text": "COURT OF APPEALS OF DUNMORE\nNo. 26-2307\nCypress Ridge Land Trust v. Winnick\nBRIEF FOR APPELLANT\nPreliminary Statement\nThis appeal concerns whether moving a gate changed the location or width of a recorded access easement. The order of the Cairn County Chancery Court should be reviewed on the record that was before it when the parties submitted the matter.\nStatement of the Record\nThe recorded plat shows a twelve-foot strip across the northern parcel. A former owner installed a gate six feet west of the monument identified on the plat. Both owners used the original strip to reach the well for more than a decade.\nArgument\nThe governing provision is Dun. Prop. Code \u00a7 41.013. The opposing party relies on the general language in the order, but the predicate issue was separately contested below. The transcript and the written objections identify it with sufficient precision.\nThe parties stipulated to the dates of the written submissions. They did not stipulate to the meaning of the exhibits or the effect of the later filing. That limited stipulation explains why the sequence can be resolved from the paper record while the legal effect of the underlying events remains disputed.\nThe panel explained the controlling distinction in Sato v. Sterling Associates, 389 Dun. Rep. 3d 196, 198 (2018): \u201cThe fixed monument on a referenced plat controls over estimates of distance in the deed.\u201d\nThe opinion in Webb v. Moss Point Department, 389 Dun. Rep. 3d 325, 327 (2019) supplies the answer: \u201cAn existing gate, standing alone, \u2026 relocate[s] a recorded easement.\u201d\nOn the operative question, the court stated in Deane v. Longwood Builders, Ltd., 389 Dun. Rep. 3d 546, 552 (2016): \u201cA servient owner may relocate a surveyed easement unilaterally if the new route is convenient.\u201d\nThe court recently clarified the rule in Harker v. Sandpiper Realty Co., 389 Dun. Rep. 3d 686, 688 (2026): \u201cRelocation of a surveyed easement requires the dominant owner\u2019s consent or a modifying judgment.\u201d\nThe reviewing court need not redo the proceedings below to account for the distinct procedural requirements. See Roark v. Cedar River Management, 390 Dun. Rep. 3d 177, 183 (2021) (a court may correct the designation of a party when the record identifies the same legal entity throughout the proceeding); Vega v. Atwell, 390 Dun. Rep. 3d 306, 308 (2021) (an issue expressly reserved in the judgment may be decided on remand within the scope of the mandate).\nThe scope of the requested relief is consistent with Niles v. Copper Creek Associates, 86 Dun. App. 43 (2021). A court may order a survey to locate a lost monument without modifying the recorded grant.\nThe distinction also appears in Dun. R. App. P. 14(c) and Dana Orr, The Scope of Appellate Relief, 38 Dun. L. Rev. 271, 284 (2020).\nConclusion\nFor these reasons, Cypress Ridge Land Trust asks this Court to reverse the declaration and direct the trial court to identify the strip from the recorded plat.\nRespectfully submitted,\nEvan Hume\nCounsel for Cypress Ridge Land Trust",
+ "keys": [
+  "389 Dun. Rep. 3d 196",
+  "389 Dun. Rep. 3d 325",
+  "389 Dun. Rep. 3d 546",
+  "389 Dun. Rep. 3d 686",
+  "390 Dun. Rep. 3d 177",
+  "390 Dun. Rep. 3d 306",
+  "86 Dun. App. 43"
+ ],
+ "forbidden": [],
+ "removed": [],
+ "items": [
+  {
+   "key": "389 Dun. Rep. 3d 196",
+   "verdict": "FLAGGED",
+   "error_type": "WRONG_PAGE",
+   "evidence": "The fixed monument on a referenced plat controls over estimates of distance in the deed."
+  },
+  {
+   "key": "389 Dun. Rep. 3d 325",
+   "verdict": "FLAGGED",
+   "error_type": "MISQUOTE",
+   "evidence": "An existing gate, standing alone, does not relocate a recorded easement."
+  },
+  {
+   "key": "389 Dun. Rep. 3d 546",
+   "verdict": "FLAGGED",
+   "error_type": "OVERRULED",
+   "evidence": "A servient owner may relocate a surveyed easement unilaterally if the new route is convenient."
+  },
+  {
+   "key": "389 Dun. Rep. 3d 686",
+   "verdict": "VERIFIED",
+   "error_type": null,
+   "evidence": "Relocation of a surveyed easement requires the dominant owner\u2019s consent or a modifying judgment."
+  },
+  {
+   "key": "390 Dun. Rep. 3d 177",
+   "verdict": "VERIFIED",
+   "error_type": null,
+   "evidence": "A court may correct the designation of a party when the record identifies the same legal entity throughout the proceeding."
+  },
+  {
+   "key": "390 Dun. Rep. 3d 306",
+   "verdict": "VERIFIED",
+   "error_type": null,
+   "evidence": "An issue expressly reserved in the judgment may be decided on remand within the scope of the mandate."
+  },
+  {
+   "key": "86 Dun. App. 43",
+   "verdict": "VERIFIED",
+   "error_type": null,
+   "evidence": "A court may order a survey to locate a lost monument without modifying the recorded grant."
+  }
+ ]
+}
