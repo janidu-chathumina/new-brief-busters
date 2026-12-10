@@ -68,6 +68,10 @@ bash "$launcher" claude
 
 Run the launcher only after the checksum passes. If AWS lookup fails, run `bash "$launcher" setup` and paste **LiteLLMBaseUrl** and **LiteLLMApiKey** from **Workshop Studio → Event Outputs**. The key prompt is hidden and the launcher stores the key in the macOS Keychain. Start Claude through the launcher to use the workshop endpoint.
 
+## Golden regression set
+
+The local golden suite uses new briefs against the unchanged practice case database. See the [golden set and replay commands](tests/golden/README.md).
+
 ## Download the practice material
 
 From the repo root, download your own copy from the event leaderboard. The `practice/` directory is ignored by Git. Read the downloaded license and keep event-only material within the event.

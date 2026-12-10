@@ -23,7 +23,6 @@ agentcore/cdk/cdk.out/
 
 # Local credentials and event practice files
 .env
-practice/
 app/agent/data/cases.jsonl
 runs/
 my-requests.jsonl

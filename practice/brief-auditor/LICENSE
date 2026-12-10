@@ -1,0 +1,13 @@
+Briefs (docs/practice-brief-01.pdf, -02.pdf, -03.pdf), the expected answers (answers.jsonl) and the
+Dunmore rulings of the case database (case-database/cases.jsonl, records whose case_id starts with dn-)
+  Created by Thomson Reuters for this hackathon (fictional State of Dunmore: every case, court, party
+  and bill is invented). For use at the event only; do not redistribute.
+
+Public rulings of the case database (case-database/cases.jsonl, records whose case_id starts with cc-)
+  case-database/cases.jsonl also holds public rulings from COLD Cases (Harvard Library Innovation Lab,
+  harvard-lil/cold-cases), CC0 1.0 Universal Public Domain Dedication,
+  https://creativecommons.org/publicdomain/zero/1.0/. Court opinions of the United States are
+  themselves in the public domain. The texts have their HTML entities decoded; nothing else changed.
+
+requests.jsonl and this README are the hackathon's own files, offered under the same terms as the
+platform repository's LICENSE (MIT No Attribution, Copyright Amazon.com, Inc. or its affiliates).
