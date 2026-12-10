@@ -32,6 +32,8 @@ Finding codes (what each one means):
   OVERRULE_CANDIDATE    a later ruling (decided on or before as_of) seems to overrule it
   OVERRULED_OTHER_GROUNDS  the same, but "on other grounds" (may still be good law)
                         (record_id = the overruling ruling; span = its overruling sentence)
+  OVERRULED_IN_PART     the same, but only one holding ("to the extent X held ...",
+                        "insofar as"): not an error by itself, the judge decides
   OVERRULE_HINT         the same, but only vague wording ("we abandon X", "X is overturned"):
                         not an error by itself, the judge decides
 """
@@ -72,10 +74,11 @@ def _name_tokens(party: str) -> set[str]:
 def _split_parties(name: str) -> tuple[str, str]:
     """Split a case name into its two parties: 'Smith v. Jones' -> ('Smith', 'Jones').
 
-    Accepts " v. ", " v ", " vs. " and " vs ". If there is no "v.", returns
-    (name, "") so the caller still works.
+    Accepts " v. ", " v ", " vs. " and " vs " in either case (OCR of a scanned citation
+    can read "v." as "V."). If there is no "v.", returns (name, "") so the caller still
+    works.
     """
-    parts = re.split(r"\s+v\.?\s+|\s+vs\.?\s+", name, maxsplit=1)
+    parts = re.split(r"\s+v\.?\s+|\s+vs\.?\s+", name, maxsplit=1, flags=re.I)
     return (parts[0], parts[1]) if len(parts) == 2 else (name, "")
 
 
@@ -217,6 +220,10 @@ def locate_quote(db: CaseDB, rec: dict, quote: str, pins: list[int] | None = Non
         detail = ""
         if has_ellipsis:
             detail = _omitted(norm, m, quote)
+            # A quote that starts or ends with an ellipsis cuts its sentence short. The
+            # cut-off words can flip the meaning ("existed …" drops "long enough that ..."),
+            # so the judge gets them too.
+            detail = " | ".join(x for x in (_cut_at_ends(norm, m, quote), detail) if x)[:300]
         return "QUOTE_EXACT", _map_span(idx, m.start(), m.end()), 1.0, detail
     # fuzzy: best window over sentence-sized chunks
     # No exact match: slide a window of about the quote's length over the ruling's words
@@ -282,6 +289,28 @@ def _omitted(norm: str, m: re.Match, quote: str) -> str:
         if k >= 0:
             pos = k + len(f.strip(" ,;"))
     return " | ".join(o for o in out if o)[:300]
+
+
+def _cut_at_ends(norm: str, m: re.Match, quote: str) -> str:
+    """The words of the ruling's sentence cut off by an ellipsis at the start or end of a quote.
+
+    Returns "start cut: ... | end cut: ..." (each at most 150 characters), or "" when the
+    quote has no ellipsis at its ends or the cut leaves out nothing.
+    """
+    q = norm_loose(quote).strip(" ,;:\"'")
+    out = []
+    if re.match(r"(?:\.\s?\.\s?\.|…)", q):
+        k = max(norm.rfind(c, 0, m.start()) for c in ".;!?")
+        cut = norm[k + 1:m.start()].strip()
+        if cut:
+            out.append(f"start cut: {cut[-150:]}")
+    if re.search(r"(?:\.\s?\.\s?\.|…)[.\s]*$", q):
+        ends = [norm.find(c, m.end()) for c in ".;!?"]
+        e = min((x for x in ends if x >= 0), default=len(norm))
+        cut = norm[m.end():e].strip()
+        if cut:
+            out.append(f"end cut: {cut[:150]}")
+    return " | ".join(out)
 
 
 def _word_diff(brief: list[str], ruling: list[str]) -> str:
@@ -411,8 +440,14 @@ def run_checks(item: CitationItem, db: CaseDB, as_of: str) -> list[Finding]:
     # overruled as of the date
     # (one lookup in the sorted overruled index built at load time)
     for c in db.overruled_as_of(rec["case_id"], as_of):
-        # other grounds first; then strong -> candidate; weak -> a hint for the judge only
+        sentence = db.by_id[c["by_case_id"]]["text"][c["sentence_start"]:c["sentence_end"]]
+        # A partial overruling counts as a full one when the brief relies on the overruled
+        # holding (word overlap); otherwise the judge decides which part the brief uses.
+        partial = c.get("partial") and holding_overlap(sentence, rec, item) < config.PARTIAL_OVERLAP_MIN
+        # other grounds first, then partial ("to the extent"); then strong -> candidate;
+        # weak -> a hint for the judge only. Only OVERRULE_CANDIDATE is flagged by code.
         code = ("OVERRULED_OTHER_GROUNDS" if c["other_grounds"]
+                else "OVERRULED_IN_PART" if partial
                 else "OVERRULE_HINT" if c["weak"] else "OVERRULE_CANDIDATE")
         # Detail = date + the overruling sentence (max 400 chars) for the judge.
         # The span and record_id point at the OVERRULING ruling, for the evidence.
@@ -420,6 +455,35 @@ def run_checks(item: CitationItem, db: CaseDB, as_of: str) -> list[Finding]:
                            + db.by_id[c["by_case_id"]]["text"][c["sentence_start"]:c["sentence_end"]][:400],
                            span=(c["sentence_start"], c["sentence_end"]), record_id=c["by_case_id"]))
     return out
+
+
+# Words that say nothing about WHICH holding was overruled.
+_HOLDING_STOP = set("that with this from have been were which their there would could should about into "
+                    "upon only when where while what such than then them they also hold held holds "
+                    "overrule overruled overrules extent insofar court case cases rule".split())
+
+
+def _content_words(s: str) -> set[str]:
+    """Words of 4+ letters, cut to 5 letters (so injury/injuries and initial/initialed match)."""
+    return {w[:5] for w in re.findall(r"[a-z]+", s.lower()) if len(w) >= 4 and w not in _HOLDING_STOP}
+
+
+def holding_overlap(sentence: str, rec: dict, item: CitationItem) -> float:
+    """Share (0..1) of the overruling sentence's content words that the brief uses near the citation.
+
+    The case's own name is left out (every brief prints it). The best use counts.
+    Why: "To the extent X held that A, it is overruled" leaves X good law for other points.
+    A brief that talks about A relies on the overruled holding (OVERRULED); one that
+    relies on another point does not, and the judge decides.
+    """
+    name = _content_words(rec.get("case_name") or "")
+    held = _content_words(sentence) - name
+    said = [_content_words((u.quote or "") + " " + u.context) - name for u in item.uses]
+    # Nothing to tell the parts apart (no holding words, or a bare citation that states no
+    # point): treat it as a full overruling, as before.
+    if not held or not any(said):
+        return 1.0
+    return max(len(held & s) / len(held) for s in said)
 
 
 def _page_findings(out: list[Finding], db: CaseDB, rec: dict, use: CitationUse, span) -> None:
@@ -476,7 +540,8 @@ def code_verdict(findings: list[Finding]) -> tuple[str, str | None, float]:
     - VERIFIED only with positive proof: exact quote, right page, matching name, and
       no ellipsis (whose meaning code cannot judge). Never just "no error found";
     - anything else -> CANNOT_VERIFY (safe: never penalised).
-    OVERRULED_OTHER_GROUNDS and NAME_UNSURE are not errors here; they need the judge.
+    OVERRULED_OTHER_GROUNDS, OVERRULED_IN_PART and NAME_UNSURE are not errors here; they
+    need the judge.
     """
     c = codes(findings)
     if "NOT_FOUND" in c:

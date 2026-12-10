@@ -47,7 +47,8 @@ def main():
     # One block per edge, oldest overruling first. WEAK = vague wording (only a hint for the
     # judge); [OTHER GROUNDS] = overruled on other grounds (the holding may be good law).
     for r in rows:
-        tag = ("  WEAK" if r["tier"] == "weak" else "") + ("  [OTHER GROUNDS]" if r["other_grounds"] else "")
+        tag = ("  WEAK" if r["tier"] == "weak" else "") + ("  [OTHER GROUNDS]" if r["other_grounds"] else "") \
+            + ("  [PARTIAL]" if r.get("partial") else "")
         print(f"{r['date']}  {r['overruled_name']} ({', '.join(r['overruled_citations'])}) "
               f"<- {r['by_name']} [{r['by_case_id']}]{tag}\n    {r['sentence']}\n")
     weak = sum(r["tier"] == "weak" for r in rows)

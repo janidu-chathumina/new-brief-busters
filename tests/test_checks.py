@@ -121,11 +121,17 @@ def test_overruled_depends_on_as_of(tiny_db):
     Ruling "b" overruled it on 2025-02-14. Hidden trap 13: only an overruling on or before
     as_of counts, and as_of changes for every brief.
     """
-    text = ("“A contract signed under economic duress is voidable, not void.” "
-            "Harlow v. Benning, 412 Dun. Rep. 3d 218, 221.")
+    text = ("A landlord who accepts rent waives the right to terminate. "
+            "Harlow v. Benning, 412 Dun. Rep. 3d 218, 219.")
     assert "OVERRULE_CANDIDATE" not in codes(run_checks(item(tiny_db, text), tiny_db, "2024-12-31"))
     f = run_checks(item(tiny_db, text), tiny_db, "2025-03-01")
     assert "OVERRULE_CANDIDATE" in codes(f) and code_verdict(f)[1] == "OVERRULED"
+    # Vance overrules Harlow only "to the extent" it holds the waiver rule. A brief that relies
+    # on the duress point (left in force) is not flagged by code: the judge decides.
+    duress = ("“A contract signed under economic duress is voidable, not void.” "
+              "Harlow v. Benning, 412 Dun. Rep. 3d 218, 221.")
+    f = run_checks(item(tiny_db, duress), tiny_db, "2025-03-01")
+    assert "OVERRULED_IN_PART" in codes(f) and code_verdict(f)[1] != "OVERRULED"
 
 
 def test_not_found_and_unavailable(tiny_db):
@@ -358,3 +364,50 @@ def test_strong_edge_still_gives_overrule_candidate_and_other_grounds_keeps_its_
     it = item(db, "Tolliver v. Marsh, 295 Dun. Rep. 3d 60 (2001).")
     c = codes(run_checks(it, db, "2020-01-01"))
     assert "OVERRULED_OTHER_GROUNDS" in c and "OVERRULE_HINT" not in c
+
+
+def test_partial_overruling_goes_to_the_judge():
+    """ "To the extent X held ..., it is overruled" / "insofar as": only one holding is overruled.
+
+    A brief may rely on the part left in force (golden brief observation-duty), so code gives
+    OVERRULED_IN_PART: not a hard error, not a code OVERRULED; the judge decides.
+    """
+    from brief_auditor.assemble import HARD_ERRORS
+    for sent in ("To the extent Tolliver v. Marsh held that notice is optional, it is overruled.",
+                 "We overrule Tolliver v. Marsh insofar as it held that notice is optional."):
+        db = _hint_db(sent)
+        # The brief relies on another point of the case (a lease must be in writing).
+        it = item(db, "A residential lease must be in writing. Tolliver v. Marsh, 295 Dun. Rep. 3d 60 (2001).")
+        c = codes(run_checks(it, db, "2020-01-01"))
+        assert "OVERRULED_IN_PART" in c and "OVERRULE_CANDIDATE" not in c, sent
+        assert code_verdict(run_checks(it, db, "2020-01-01"))[1] != "OVERRULED"
+    assert "OVERRULED_IN_PART" not in HARD_ERRORS
+
+
+def test_partial_overruling_of_the_holding_the_brief_relies_on_is_flagged():
+    """When the brief talks about the overruled holding itself, code flags OVERRULED as before."""
+    db = _hint_db("To the extent Tolliver v. Marsh held that notice is optional, it is overruled.")
+    it = item(db, "Notice is optional for tenants. Tolliver v. Marsh, 295 Dun. Rep. 3d 60 (2001).")
+    f = run_checks(it, db, "2020-01-01")
+    assert "OVERRULE_CANDIDATE" in codes(f) and code_verdict(f)[1] == "OVERRULED"
+
+
+def test_ellipsis_at_the_end_of_a_quote_reports_the_cut_words(tiny_db):
+    """“... waives the right …” cuts the sentence short: the judge must see what was cut.
+
+    Golden grocery-quotation: "a plaintiff must offer some evidence that the hazard existed …"
+    drops "long enough that ...", which changes the rule. It used to be a plain QUOTE_EXACT.
+    """
+    rec = tiny_db.by_id["a"]
+    code, _, _, detail = locate_quote(tiny_db, rec, "a landlord who accepts rent with knowledge of a breach waives the right …")
+    assert code == "QUOTE_EXACT" and "end cut: to terminate the lease" in detail
+    it = item(tiny_db, "“A landlord who accepts rent with knowledge of a breach waives the right …” "
+                       "Harlow v. Benning, 412 Dun. Rep. 3d 218, 219.")
+    f = run_checks(it, tiny_db, "2020-01-01")
+    assert "QUOTE_ELLIPSIS" in codes(f) and code_verdict(f)[0] != "VERIFIED"
+
+
+def test_ocr_capital_v_in_a_case_name_still_matches():
+    """OCR can read the small-caps "v." of a scanned citation as "V."; the name still matches."""
+    sc, _ = name_compare("Harlow V. Benning", "Harlow v. Benning")
+    assert sc >= 0.8

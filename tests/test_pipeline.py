@@ -119,3 +119,33 @@ def test_crashed_checks_never_verified(monkeypatch, syn_db):
     assert all(x["verdict"] == "CANNOT_VERIFY" or x["error_type"] == "FABRICATED_CASE" for x in items)
     assert "CHECK_ERROR" not in str(resps)
     monkeypatch.setattr(pipeline, "run_checks", real)
+
+
+def test_request_for_log_drops_the_presigned_query():
+    """The logged request keeps the file path but never the signature (it works like a password)."""
+    from brief_auditor.pipeline import request_for_log
+    r = request_for_log({"task": "brief_auditor", "request_id": "r1", "as_of": "2025-12-31", "brief_format": "pdf",
+                         "brief_url": "https://exam.example/briefs/b7.pdf?X-Amz-Signature=secret&X-Amz-Expires=3600"})
+    assert r["brief_url"] == "https://exam.example/briefs/b7.pdf" and r["brief_url_signed"] is True
+    assert "secret" not in str(r) and r["request_id"] == "r1"
+
+
+def test_audit_logs_request_and_response(caplog):
+    """audit() logs one exchange_request and one exchange_response line (with the response)."""
+    import json, logging
+    from brief_auditor.pipeline import audit
+    with caplog.at_level(logging.INFO, logger="brief_auditor"):
+        resp = audit({"task": "brief_auditor", "request_id": "r2"})  # invalid request -> abstain
+    events = [json.loads(m[m.find("{"):]) for m in caplog.messages if '"exchange_' in m]
+    assert [e["event"] for e in events] == ["exchange_request", "exchange_response"]
+    assert events[1]["request_id"] == "r2" and events[1]["response"] == resp
+
+
+def test_exam_logs_parses_plain_and_otel_lines():
+    """tools/exam_logs reads our line both as plain text and inside an OpenTelemetry record."""
+    import json
+    from tools.exam_logs import parse
+    line = json.dumps({"event": "exchange_response", "request_id": "r3"})
+    assert parse("INFO:brief_auditor:" + line)["request_id"] == "r3"
+    assert parse(json.dumps({"body": "INFO:brief_auditor:" + line, "severityText": "INFO"}))["request_id"] == "r3"
+    assert parse("INFO:other: nothing here") is None

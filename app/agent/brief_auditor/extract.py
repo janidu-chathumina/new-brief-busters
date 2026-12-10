@@ -555,15 +555,15 @@ def _extract_pdf(data: bytes) -> BriefDoc:
             # Almost no visible text: likely a scanned page. OCR the whole page.
             ocr_jobs.append((pno, _render(page, None)))
         else:
-            # Text page, but a big image may hold more brief text (e.g. a pasted
-            # paragraph). OCR only that image area, and at most one image per page.
-            for img in page.get_image_info():
-                ib = img.get("bbox")
-                if not ib:
-                    continue
-                if _overlap(ib, (rect.x0, rect.y0, rect.x1, rect.y1)) / area > config.OCR_IMAGE_AREA:
-                    ocr_jobs.append((pno, _render(page, ib)))
-                    break
+            # Text page, but an image may hold more brief text (e.g. a pasted paragraph or
+            # an inset with a citation). OCR each image area over OCR_IMAGE_AREA, largest
+            # first, at most OCR_MAX_IMAGES_PER_PAGE: with the low threshold a small logo
+            # or seal can qualify too, and taking only the first image could skip the inset.
+            boxes = [(_overlap(img["bbox"], (rect.x0, rect.y0, rect.x1, rect.y1)) / area, img["bbox"])
+                     for img in page.get_image_info() if img.get("bbox")]
+            big = sorted((b for b in boxes if b[0] > config.OCR_IMAGE_AREA), key=lambda b: -b[0])
+            for _, ib in big[:config.OCR_MAX_IMAGES_PER_PAGE]:
+                ocr_jobs.append((pno, _render(page, ib)))
         page_texts[pno] = pb
 
     # A fingerprint of the PDF; only the mock OCR uses it, to find the test answers.
@@ -571,14 +571,20 @@ def _extract_pdf(data: bytes) -> BriefDoc:
     ocr_text: dict[int, str] = {}
     if ocr_jobs and config.OCR_MODE != "off":
         # OCR pages at the same time: one Textract call takes seconds, so this saves Speed.
+        # A page can have several jobs (several images), so jobs are a list, not a dict.
         with ThreadPoolExecutor(max_workers=config.OCR_MAX_WORKERS) as ex:
-            futs = {pno: ex.submit(_ocr, png, pno, sha) for pno, png in ocr_jobs}
-            for pno, f in futs.items():
+            futs = [(pno, ex.submit(_ocr, png, pno, sha)) for pno, png in ocr_jobs]
+            for pno, f in futs:
                 try:
-                    ocr_text[pno] = f.result()
+                    t = f.result()
                 except Exception as e:
                     # One failed page must not sink the brief: keep its text layer, note it.
                     warnings.append(f"OCR failed on page {pno}: {type(e).__name__}")
+                    continue
+                # Several images on one page: join their texts (an identical text, e.g.
+                # from the mock OCR, is kept once).
+                if t and t not in ocr_text.get(pno, ""):
+                    ocr_text[pno] = (ocr_text[pno] + "\n\n" + t) if ocr_text.get(pno) else t
     elif ocr_jobs:
         warnings.append(f"OCR off; pages {[p for p, _ in ocr_jobs]} may be scans")
 

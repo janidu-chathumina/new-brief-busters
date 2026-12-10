@@ -48,7 +48,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 # Short names for the known sets. "practice" is where the Cloud IDE puts the practice briefs.
 SETS = {"synthetic": Path(__file__).parent / "synthetic",
-        "practice": Path.home() / "environment" / "practice" / "brief-auditor"}
+        "practice": Path.home() / "environment" / "practice" / "brief-auditor",
+        # Pramod's 20 golden briefs (tests/golden/README.md); git-ignored, event-use only.
+        "golden": ROOT / "tests" / "golden" / "local"}
+# The golden set has no database of its own: it uses the practice one.
+PRACTICE_DB = ROOT / "practice" / "brief-auditor" / "case-database" / "cases.jsonl"
 # USD per 1M tokens (input, output). TODO: fill from the Bedrock pricing page on Day 1.
 PRICES = {"global.anthropic.claude-haiku-4-5-20251001-v1:0": (1.0, 5.0)}
 
@@ -144,6 +148,8 @@ def main() -> int:
     db_path = folder / "cases.jsonl"
     if not db_path.exists():
         db_path = folder / "case-database" / "cases.jsonl"
+    if not db_path.exists():
+        db_path = PRACTICE_DB
     # CASES_PATH tells the agent which case database to load.
     os.environ.setdefault("CASES_PATH", str(db_path))
     if a.model:
@@ -170,7 +176,7 @@ def main() -> int:
     dash = os.environ.get("DASHBOARD_URL", "")
     # Without it every brief fails to download ("internal error: ConnectError", score 0.3),
     # which looks like a broken agent. Stop early with a clear message instead.
-    if not dash and any("https://LEADERBOARD" in r.get("brief_url", "") for r in reqs):
+    if a.remote and not dash and any("https://LEADERBOARD" in r.get("brief_url", "") for r in reqs):
         print("DASHBOARD_URL is not set: export DASHBOARD_URL=<leaderboard URL> first")
         return 2
     # Serve local PDFs only for synthetic sets run in-process. The deployed runtime cannot
@@ -183,6 +189,15 @@ def main() -> int:
             continue
         if dash:
             req["brief_url"] = req["brief_url"].replace("https://LEADERBOARD", dash.rstrip("/"))
+        # Placeholder hosts (https://LEADERBOARD/..., golden https://GOLDEN_HOST/...): a local
+        # run reads the PDF from the set's docs/ folder; the deployed runtime cannot.
+        if req["brief_url"].startswith(("https://LEADERBOARD/", "https://GOLDEN_HOST/")):
+            local = folder / "docs" / req["brief_url"].rsplit("/", 1)[1]
+            if a.remote and "GOLDEN_HOST" in req["brief_url"]:
+                print("the golden set runs locally only (the runtime cannot read our files)")
+                return 2
+            if not a.remote and local.exists():
+                req["brief_url"] = "file://" + str(local.resolve())
         t = time.monotonic()
         if a.remote:
             # No token stats come back from the remote runtime.
