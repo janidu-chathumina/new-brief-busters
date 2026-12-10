@@ -121,7 +121,7 @@ def norm_with_map(text: str, drop_markers: bool = True) -> tuple[str, list[int]]
 # Compared in lower case, without the final dot. Without this list, evidence would be cut
 # in the middle of a case name or citation.
 _ABBREV = {"v", "vs", "inc", "co", "corp", "no", "nos", "dun", "rep", "app", "j", "jj", "mr", "mrs",
-           "ms", "dr", "st", "u.s", "e.g", "i.e", "id", "cf", "ct", "supp", "ed", "cir", "ltd",
+           "ms", "dr", "st", "u.s", "e.g", "i.e", "id", "cf", "ct", "sup", "supp", "ed", "cir", "ltd",
            "llc", "bros", "dep't", "ass'n", "nat'l", "art", "sec", "ch", "cl", "para", "p", "pp",
            "f", "s", "n.e", "so", "cal", "ill", "al", "etc", "jan", "feb", "mar", "apr", "jun",
            "jul", "aug", "sep", "sept", "oct", "nov", "dec", "gen", "stat", "gov't"}
