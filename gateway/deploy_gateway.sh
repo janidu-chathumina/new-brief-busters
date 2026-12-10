@@ -55,17 +55,35 @@ echo "   $LAMBDA_ROLE_ARN"
 # arm64 is cheaper than x86; 15 s timeout and 1024 MB memory are enough to load
 # cases.jsonl on a cold start (the first call to a new Lambda container).
 echo "== 3. Lambda function $FN (python3.12, arm64)"
+# FN_ARN set: the Lambda was made elsewhere (for example in AWS CloudShell, when the
+# laptop network blocks the Lambda API), so skip this step and use that ARN.
+if [ -n "${FN_ARN:-}" ]; then
+  echo "   using FN_ARN=$FN_ARN (step skipped)"
+else
+# LAMBDA_S3_BUCKET set: upload the zip to S3 first and point Lambda at it. Use this when a
+# corporate proxy breaks the direct upload (SSL "UNEXPECTED_EOF"); S3 uploads still work.
+if [ -n "${LAMBDA_S3_BUCKET:-}" ]; then
+  KEY="gateway/lookup_lambda-$(date +%s).zip"
+  aws s3 cp "$ZIP" "s3://$LAMBDA_S3_BUCKET/$KEY" --region "$REGION" >/dev/null
+  echo "   uploaded to s3://$LAMBDA_S3_BUCKET/$KEY"
+  CODE_UPDATE=(--s3-bucket "$LAMBDA_S3_BUCKET" --s3-key "$KEY")
+  CODE_CREATE=(--code "S3Bucket=$LAMBDA_S3_BUCKET,S3Key=$KEY")
+else
+  CODE_UPDATE=(--zip-file "fileb://$ZIP")
+  CODE_CREATE=(--zip-file "fileb://$ZIP")
+fi
 if aws lambda get-function --function-name "$FN" --region "$REGION" >/dev/null 2>&1; then
-  aws lambda update-function-code --function-name "$FN" --zip-file "fileb://$ZIP" --region "$REGION" >/dev/null
+  aws lambda update-function-code --function-name "$FN" "${CODE_UPDATE[@]}" --region "$REGION" >/dev/null
 else
   aws lambda create-function --function-name "$FN" --runtime python3.12 --architectures arm64 \
-    --handler lambda_function.lambda_handler --zip-file "fileb://$ZIP" --role "$LAMBDA_ROLE_ARN" \
+    --handler lambda_function.lambda_handler "${CODE_CREATE[@]}" --role "$LAMBDA_ROLE_ARN" \
     --timeout 15 --memory-size 1024 --region "$REGION" >/dev/null
 fi
 # Wait until the create/update has finished, then read the function ARN for later steps.
 aws lambda wait function-updated --function-name "$FN" --region "$REGION"
 FN_ARN=$(aws lambda get-function --function-name "$FN" --region "$REGION" --query Configuration.FunctionArn --output text)
 echo "   $FN_ARN"
+fi
 
 # Step 4: find the Gateway that `agentcore deploy` created (its name contains GW_NAME).
 echo "== 4. find gateway $GW_NAME"
@@ -84,6 +102,9 @@ GW_ROLE_ARN=$(aws bedrock-agentcore-control get-gateway --gateway-identifier "$G
 echo "== 5. allow the gateway role to invoke the Lambda"
 aws iam put-role-policy --role-name "${GW_ROLE_ARN##*/}" --policy-name "invoke-${FN}" \
   --policy-document "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"lambda:InvokeFunction\",\"Resource\":\"$FN_ARN\"}]}"
+# A new IAM policy takes a few seconds to apply. Without this wait, step 6 fails with
+# "Gateway execution role lacks permission to invoke Lambda function".
+echo "   waiting for the new policy to propagate..."; sleep 20
 
 # Step 6: register the Lambda as a Gateway target with the tool schema (tool_schema.json).
 # SCHEMA = the schema file as one line of JSON; CFG = the target configuration.

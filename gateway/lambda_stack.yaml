@@ -1,0 +1,36 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Brief Auditor case-lookup Lambda (the Gateway target). Made with CloudFormation so it
+  can be created from a network that blocks the Lambda API: CloudFormation calls Lambda
+  from inside AWS. A new CodeKey (a new zip in S3) updates the function code.
+
+Parameters:
+  CodeBucket:
+    Type: String
+  CodeKey:
+    Type: String
+  RoleArn:
+    Type: String
+  FunctionName:
+    Type: String
+    Default: briefAuditorLookup
+
+Resources:
+  LookupFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Ref FunctionName
+      Runtime: python3.12
+      Architectures: [arm64]
+      Handler: lambda_function.lambda_handler
+      Role: !Ref RoleArn
+      # 15 s and 1024 MB are enough to load cases.jsonl on a cold start.
+      Timeout: 15
+      MemorySize: 1024
+      Code:
+        S3Bucket: !Ref CodeBucket
+        S3Key: !Ref CodeKey
+
+Outputs:
+  FunctionArn:
+    Value: !GetAtt LookupFunction.Arn
