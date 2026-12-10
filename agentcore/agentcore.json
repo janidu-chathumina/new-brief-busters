@@ -16,7 +16,10 @@
           "name": "UNIFIED_TRACES_DESTINATION_ENABLED",
           "value": "true"
         }
-      ]
+      ],
+      "tags": {
+        "agent-battleground:scored": "true"
+      }
     }
   ],
   "memories": [
