@@ -21,7 +21,7 @@ import re
 
 from . import config
 from .casedb import CaseDB
-from .checks import code_verdict, codes
+from .checks import code_verdict, codes, proven_misquote
 from .datatypes import BriefDoc, CitationItem, Finding, Judgement
 from . import security as sec_mod
 from .textnorm import norm_gate
@@ -68,6 +68,8 @@ def decide(item: CitationItem, f: list[Finding], j: Judgement | None) -> tuple[s
        Rules 1 and 2 also read the item itself, so a lost finding cannot change them.
     3. No judgement -> use the code-only verdict, but never VERIFIED (code cannot check
        the holding): that becomes CANNOT_VERIFY, confidence at most 0.5.
+    3b. Code proved the quoted words were changed (checks.proven_misquote) and the model
+       did not flag: FLAGGED MISQUOTE (a changed quote is a MISQUOTE by definition).
     4. Model VERIFIED: keep it only if confidence >= VERIFY_MIN_CONF (0.70) and code found
        no hard error and no CHECK_ERROR (crashed checks = no proof). Otherwise CANNOT_VERIFY.
     5. Model FLAGGED: keep it only if the error type is valid, confidence >=
@@ -91,6 +93,10 @@ def decide(item: CitationItem, f: list[Finding], j: Judgement | None) -> tuple[s
         return ("CANNOT_VERIFY", None, min(cv[2], 0.5)) if cv[0] == "VERIFIED" else cv
     # Clamp confidence to 0..1 in case the model returns a value out of range.
     v, et, conf = j.verdict, j.error_type, max(0.0, min(1.0, j.confidence))
+    # Code proved the quoted words were changed (a key word flipped): MISQUOTE, even if
+    # the model judged only the brief's own sentence and said VERIFIED or CANNOT_VERIFY.
+    if v != "FLAGGED" and proven_misquote(f):
+        return "FLAGGED", "MISQUOTE", 0.85
     if v == "VERIFIED":
         # VERIFIED needs high confidence AND no proven problem; else abstain (score 0, not -1).
         # CHECK_ERROR: the code checks crashed, so there is no positive proof.

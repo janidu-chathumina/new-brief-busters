@@ -558,6 +558,21 @@ def codes(findings: list[Finding]) -> set[str]:
     return {f.code for f in findings}
 
 
+def proven_misquote(findings: list[Finding]) -> bool:
+    """True when code proves the quote's own words were changed: a key word flipped
+    (a dropped "not", "unless" made "even if") in a passage that surely is the one quoted
+    (QUOTE_ALTERED score >= 0.8).
+
+    Why: that is a MISQUOTE by definition, whatever the brief's own sentence says. The
+    model often reads the brief's sentence, finds it right and answers VERIFIED or
+    CANNOT_VERIFY; then the proven flag was lost (practice 401/540, 416/140: the brief's
+    sentence says "not a legitimate interest", the parenthetical quote drops the "not").
+    On the practice, golden and synthetic sets this fires on 12 items, all MISQUOTE.
+    """
+    return ("QUOTE_KEYWORD_CHANGE" in codes(findings)
+            and any(f.code == "QUOTE_ALTERED" and (f.score or 0) >= 0.8 for f in findings))
+
+
 def code_verdict(findings: list[Finding]) -> tuple[str, str | None, float]:
     """Decide (verdict, error_type, confidence) from code findings alone.
 

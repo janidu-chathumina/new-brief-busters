@@ -253,3 +253,36 @@ def test_ellipsis_limit_blocks_verified_and_page_guard():
     assert decide(it([]), g, Judgement("FLAGGED", "WRONG_PAGE", None, 0.9, ""))[1] != "WRONG_PAGE"
     assert decide(it([140]), g + [Finding("PAGE_UNCHECKED", "")],
                   Judgement("FLAGGED", "WRONG_PAGE", None, 0.9, ""))[1] != "WRONG_PAGE"
+
+
+def test_proven_misquote_wins_over_model_verified_or_unsure():
+    """A key word flipped in the quote (a dropped "not") is a MISQUOTE even if the model,
+    reading only the brief's own (correct) sentence, says VERIFIED or CANNOT_VERIFY.
+
+    Practice 401/540 and 416/140 were lost this way on the deployed run.
+    """
+    f = [Finding("NAME_MATCH", ""), Finding("QUOTE_ALTERED", "", score=0.88),
+         Finding("QUOTE_KEYWORD_CHANGE", "negation 'not' dropped"), Finding("PAGE_OK", "")]
+    for j in (Judgement("VERIFIED", None, None, 0.9, ""), Judgement("CANNOT_VERIFY", None, None, 0.5, "")):
+        assert decide(None, f, j)[:2] == ("FLAGGED", "MISQUOTE")
+    # A higher-priority model flag (not contradicted by code) stays.
+    assert decide(None, f[1:], Judgement("FLAGGED", "WRONG_NAME", None, 0.9, ""))[:2] == ("FLAGGED", "WRONG_NAME")
+    # A weak match (maybe another passage) is left to the model.
+    weak = [Finding("QUOTE_ALTERED", "", score=0.6), Finding("QUOTE_KEYWORD_CHANGE", "")]
+    assert decide(None, weak, Judgement("CANNOT_VERIFY", None, None, 0.5, ""))[0] == "CANNOT_VERIFY"
+
+
+def test_practice_401_540_with_an_unsure_model():
+    """End to end: the brief's sentence is right, the parenthetical quote drops "not"."""
+    from brief_auditor.casedb import CaseDB, load_records
+    from brief_auditor.extract import extract_brief
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1] / "practice/brief-auditor"
+    pdf = root / "docs/practice-brief-01.pdf"
+    if not pdf.exists():
+        import pytest
+        pytest.skip("practice data is not in the repo")
+    db = CaseDB(load_records(root / "case-database/cases.jsonl"))
+    it = next(i for i in find_items(extract_brief(pdf.read_bytes(), "pdf"), db) if i.key == "401 Dun. Rep. 3d 540")
+    f = run_checks(it, db, "2025-12-31")
+    assert decide(it, f, Judgement("CANNOT_VERIFY", None, None, 0.5, ""))[:2] == ("FLAGGED", "MISQUOTE")
