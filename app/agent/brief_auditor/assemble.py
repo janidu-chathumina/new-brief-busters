@@ -21,7 +21,7 @@ import re
 
 from . import config
 from .casedb import CaseDB
-from .checks import code_verdict, codes, proven_misquote, unavailable_wrong_name
+from .checks import code_verdict, codes, proven_misquote, proven_wrong_name, unavailable_wrong_name
 from .datatypes import BriefDoc, CitationItem, Finding, Judgement
 from . import security as sec_mod
 from .textnorm import norm_gate
@@ -70,6 +70,7 @@ def decide(item: CitationItem, f: list[Finding], j: Judgement | None) -> tuple[s
        the holding): that becomes CANNOT_VERIFY, confidence at most 0.5.
     3b. Code proved the quoted words were changed (checks.proven_misquote) and the model
        did not flag: FLAGGED MISQUOTE (a changed quote is a MISQUOTE by definition).
+    3c. Same for a name that shares (almost) no word with the record's: FLAGGED WRONG_NAME.
     4. Model VERIFIED: keep it only if confidence >= VERIFY_MIN_CONF (0.70) and code found
        no hard error and no CHECK_ERROR (crashed checks = no proof). Otherwise CANNOT_VERIFY.
     5. Model FLAGGED: keep it only if the error type is valid, confidence >=
@@ -100,6 +101,9 @@ def decide(item: CitationItem, f: list[Finding], j: Judgement | None) -> tuple[s
     # the model judged only the brief's own sentence and said VERIFIED or CANNOT_VERIFY.
     if v != "FLAGGED" and proven_misquote(f):
         return "FLAGGED", "MISQUOTE", 0.85
+    # 3c. The brief's name clearly is not the record's (checks.proven_wrong_name).
+    if v != "FLAGGED" and proven_wrong_name(f):
+        return "FLAGGED", "WRONG_NAME", 0.8
     if v == "VERIFIED":
         # VERIFIED needs high confidence AND no proven problem; else abstain (score 0, not -1).
         # CHECK_ERROR: the code checks crashed, so there is no positive proof.

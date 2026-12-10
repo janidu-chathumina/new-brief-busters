@@ -5,7 +5,10 @@
   </component>
   <component name="ChangeListManager">
     <list default="true" id="a3cfc27d-6b48-4354-b692-04eaef3f5f32" name="Changes" comment="">
-      <change beforePath="$PROJECT_DIR$/agentcore/cdk/lib/cdk-stack.ts" beforeDir="false" afterPath="$PROJECT_DIR$/agentcore/cdk/lib/cdk-stack.ts" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/app/agent/brief_auditor/config.py" beforeDir="false" afterPath="$PROJECT_DIR$/app/agent/brief_auditor/config.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/app/agent/brief_auditor/extract.py" beforeDir="false" afterPath="$PROJECT_DIR$/app/agent/brief_auditor/extract.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/app/agent/brief_auditor/judge.py" beforeDir="false" afterPath="$PROJECT_DIR$/app/agent/brief_auditor/judge.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/test_extract.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/test_extract.py" afterDir="false" />
     </list>
     <option name="SHOW_DIALOG" value="false" />
     <option name="HIGHLIGHT_CONFLICTS" value="true" />
@@ -39,7 +42,8 @@
     "kotlin-language-version-configured": "true",
     "last_opened_file_path": "/home/janiduc/HACKATHON 2026/new-brief-busters",
     "node.js.selected.package.tslint": "(autodetect)",
-    "nodejs_package_manager_path": "npm"
+    "nodejs_package_manager_path": "npm",
+    "ts.external.directory.path": "/home/malikshi/Desktop/new-brief-busters/agentcore/cdk/node_modules/typescript/lib"
   }
 }]]></component>
   <component name="SharedIndexes">

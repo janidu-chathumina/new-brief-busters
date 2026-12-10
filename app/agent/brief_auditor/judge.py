@@ -178,8 +178,9 @@ _PLAIN = {
     "PAGE_OK": "Pinpoint page contains the quote",
     "PAGE_MISMATCH": "Pinpoint page does NOT contain the quote",
     "PIN_OUT_OF_RANGE": "Pinpoint page is outside the ruling",
-    "PAGE_UNCHECKED": ("Page not checked: the pin is in a parallel reporter, whose page numbers differ "
-                       "from the ruling's page markers. Do NOT flag WRONG_PAGE for it"),
+    "PAGE_UNCHECKED": ("Page not checked: the pin is in a parallel reporter (other page numbers), the "
+                       "ruling text has no page marks, or the pin is a footnote printed elsewhere. "
+                       "Do NOT flag WRONG_PAGE for it"),
     "IN_DISSENT": "Quoted words are in a DISSENT",
     "IN_CONCURRENCE": "Quoted words are in a CONCURRING opinion (one judge's view, not the court's "
                       "holding) and the brief presents them as the court's",

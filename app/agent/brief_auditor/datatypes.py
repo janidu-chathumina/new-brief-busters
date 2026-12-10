@@ -71,6 +71,9 @@ class CitationUse:
     brief_case_name: str | None    # case name the brief prints before it, None if not found
     quote: str | None              # quoted words the brief ties to this citation, if any
     context: str                   # nearby brief text: what the brief says the case held
+    # The pin names a footnote ("142 n.3"). Footnote text is often printed apart from its
+    # page (at the end of the opinion), so the quote's place says nothing about the pin.
+    pin_note: bool = False
 
 
 @dataclass

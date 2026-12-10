@@ -63,8 +63,13 @@ def norm_gate(s: str) -> str:
     return _WS.sub(" ", s.translate(_CHAR_MAP)).strip().lower()
 
 
+# "[]" marks a character the writer dropped ("the knowing[] concealment" for the statute's
+# "knowing,"). A brief that quotes the passage leaves it out, so quote matching drops it too.
+_EMPTY_BRACKET = re.compile(r"\[\]")
+
+
 def norm_loose(s: str) -> str:
-    """norm_gate plus page markers removed (for matching brief quotes to ruling text).
+    """norm_gate plus page markers and empty "[]" removed (for matching brief quotes to ruling text).
 
     Takes: any text. Returns: like norm_gate, but every "*219" style marker is replaced
     by a space first.
@@ -72,7 +77,7 @@ def norm_loose(s: str) -> str:
     Why: a quote in the brief can run across a page break in the ruling ("the duty *220
     of care"). The brief never prints the marker, so we drop it before comparing.
     """
-    return norm_gate(config.PAGE_MARKER_RE.sub(" ", s))
+    return norm_gate(_EMPTY_BRACKET.sub("", config.PAGE_MARKER_RE.sub(" ", s)))
 
 
 def norm_with_map(text: str, drop_markers: bool = True) -> tuple[str, list[int]]:
@@ -91,6 +96,8 @@ def norm_with_map(text: str, drop_markers: bool = True) -> tuple[str, list[int]]
         for m in config.PAGE_MARKER_RE.finditer(text):
             for i in range(m.start(), m.end()):
                 skip[i] = 1
+        for m in _EMPTY_BRACKET.finditer(text):
+            skip[m.start()] = skip[m.start() + 1] = 1
     out: list[str] = []
     idx: list[int] = []
     # Starts True so leading whitespace is dropped (same as .strip() in norm_gate).

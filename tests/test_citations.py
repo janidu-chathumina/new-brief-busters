@@ -407,3 +407,35 @@ def test_bare_id_after_another_id_does_not_take_its_quote(tiny_db):
     it = find_items(doc_of(text), tiny_db)[0]
     quoted = [u for u in it.uses if u.quote]
     assert len(quoted) == 1 and quoted[0].pins == [221]
+
+
+def test_curly_apostrophe_and_lower_case_company_ending_stay_in_the_name(tiny_db):
+    """"Dep’t" (curly apostrophe) and "Mining co." used to cut the name short or lose it."""
+    u = find_items(doc_of("See Weisberg v. Dep’t of Justice, 412 Dun. Rep. 3d 218, 220 (2019)."), tiny_db)[0].uses[0]
+    assert u.brief_case_name == "Weisberg v. Dep’t of Justice"
+    u = find_items(doc_of("See Mt. Emmons Mining co. v. Babbitt, 412 Dun. Rep. 3d 218, 220 (2019)."), tiny_db)[0].uses[0]
+    assert u.brief_case_name == "Mt. Emmons Mining co. v. Babbitt"
+
+
+def test_quote_in_the_previous_citations_parenthetical_is_not_this_ones(tiny_db):
+    """String citation "A, ... (2019) (“q1”) (citation omitted); B, ... (2020) (“q2”)":
+    q1 is A's, q2 is B's. B used to get q1 (exam brief 27: Tax Analysts was checked
+    against Weisberg's words and flagged MISQUOTE)."""
+    text = ("Harlow v. Benning, 412 Dun. Rep. 3d 218, 220 (Dun. 2019) (the landlord must show “a waiver of the "
+            "right to terminate”) (citation omitted); Vance v. Pryor, 440 Dun. Rep. 3d 3, 9 (Dun. 2025) "
+            "(“it is overruled to that extent”). Tallis v. Greenway Holdings, LLC, 96 Dun. App. 310, 311 (2017).")
+    uses = {i.key: i.uses[0] for i in find_items(doc_of(text), tiny_db)}
+    assert uses["412 Dun. Rep. 3d 218"].quote == "a waiver of the right to terminate"
+    assert uses["440 Dun. Rep. 3d 3"].quote == "it is overruled to that extent"
+    assert uses["96 Dun. App. 310"].quote is None
+
+
+def test_id_after_a_short_form_repeats_the_short_forms_case(tiny_db):
+    """"Harlow, 412 Dun. Rep. 3d at 220; see also id. at 221" after a full Vance citation:
+    the Id. is Harlow, so the quote is checked against Harlow, not Vance (exam brief 31)."""
+    text = ("Harlow v. Benning, 412 Dun. Rep. 3d 218 (Dun. 2019). Vance v. Pryor, 440 Dun. Rep. 3d 3 (Dun. 2025). "
+            "A tenant may not withhold rent, and “the conduct is enough.” Harlow, 412 Dun. Rep. 3d at 220; "
+            "see also id. at 221.")
+    items = {i.key: i for i in find_items(doc_of(text), tiny_db)}
+    assert [u.quote for u in items["440 Dun. Rep. 3d 3"].uses] == [None]
+    assert "the conduct is enough." in [u.quote for u in items["412 Dun. Rep. 3d 218"].uses]

@@ -525,3 +525,98 @@ def test_unavailable_record_with_a_clearly_different_name_is_wrong_name(tiny_db)
     resp = build_response([wrong], {wrong.key: f}, {}, tiny_db, "2021-12-31", doc)
     assert not validate_response(resp)
     assert (resp["items"][0]["verdict"], resp["items"][0]["error_type"]) == ("FLAGGED", "WRONG_NAME")
+
+
+# ---------------------------------------------------------------- exam briefs 26-32 (federal)
+def _one(name, cites, text, cid="x"):
+    from brief_auditor.casedb import CaseDB
+    return CaseDB([{"case_id": cid, "case_name": name, "citations": cites, "court": "Supreme Court",
+                    "date_filed": "1990-01-01", "text_status": "available", "text": text}])
+
+
+def test_names_with_initials_curly_apostrophes_and_one_letter_typos():
+    """Initials stand for the agency ("F.D.I.C."); "Dep’t" with a curly apostrophe is
+    "department"; a one-letter difference in a long name ("Ziglar"/"Zigler") is a spelling
+    of the same name. Each gave a false WRONG_NAME on an exam brief (31, 27, 32). A really
+    different party still scores 0."""
+    assert name_compare("Landry v. F.D.I.C.", "Landry v. Federal Deposit Insurance Corp.")[0] == 1.0
+    assert name_compare("NLRB v. Smith", "National Labor Relations Board v. Smith")[0] == 1.0
+    assert name_compare("Weisberg v. Dep’t of Justice", "Weisberg v. U.S. Department of Justice")[0] == 1.0
+    assert name_compare("Rios v. Ziglar", "Rios v. Zigler")[0] == 1.0
+    assert name_compare("Morrison v. Dep’t of Justice", "Weisberg v. U.S. Department of Justice")[0] == 0.0
+    assert name_compare("United States v. Nosal", "State v. Carver")[0] == 0.0
+    assert name_compare("F.T.C. v. Smith", "Federal Deposit Insurance Corp. v. Smith")[0] == 0.0
+
+
+def test_quote_without_internal_quote_marks_and_other_spelling_is_exact():
+    """The brief drops the ruling's internal quote marks ("internal quotes omitted") and
+    spells "requestor" for "requester": the same words, so QUOTE_EXACT, not a MISQUOTE
+    (exam brief 27, Tax Analysts)."""
+    db = _one("Tax Analysts v. Dep't", ["492 U.S. 136"],
+              "*136 OPINION\nThe burden is on the agency to demonstrate, not the requester to disprove, that "
+              "the materials sought are not “agency records” or have not been “improperly” "
+              "“withheld.” More text follows here.\n")
+    rec = db.lookup_cite("492 U.S. 136")
+    q = ("The burden is on the agency to demonstrate, not the requestor to disprove, that the materials "
+         "sought are not agency records or have not been improperly withheld.")
+    assert locate_quote(db, rec, q)[0] == "QUOTE_EXACT"
+    # A changed word is still altered.
+    assert locate_quote(db, rec, q.replace("agency to demonstrate", "agency to suggest"))[0] == "QUOTE_ALTERED"
+
+
+def test_fuzzy_quote_prefers_the_majority_copy_of_a_reprinted_passage():
+    """A ruling printed twice (the second copy after the dissent heading): an equally good
+    match in the court's opinion wins, so no false IN_DISSENT."""
+    passage = "The burden is on the agency to demonstrate, not the requester to disprove, that it acted."
+    text = ("*10 OPINION\n" + passage + "\nAffirmed.\nJUSTICE BLACKMUN, dissenting.\nI disagree.\n" + passage + "\n")
+    db = _one("A v. B", ["1 U.S. 10"], text)
+    rec = db.lookup_cite("1 U.S. 10")
+    code, span, _, _ = locate_quote(db, rec, passage.replace("requester", "requestor"))
+    assert code == "QUOTE_EXACT" and db.opinion_kind(rec, span[0]) == "majority"
+
+
+def test_empty_brackets_in_the_ruling_do_not_block_a_match():
+    """The ruling prints "knowing[] concealment" (a dropped comma); the brief quotes
+    "knowing concealment" (exam brief 26, Cox v. Sears)."""
+    db = _one("Cox v. Sears", ["647 A.2d 454"],
+              "*17 OPINION\nThe Act reads \"any unconscionable commercial practice, deception, fraud, false pretense, "
+              "or the knowing[] concealment, suppression, or omission of any material fact.\"\n")
+    rec = db.lookup_cite("647 A.2d 454")
+    q = "any unconscionable commercial practice, deception, fraud, . . . or the knowing concealment, suppression"
+    assert locate_quote(db, rec, q)[0] == "QUOTE_EXACT"
+
+
+def test_footnote_pin_is_not_a_wrong_page():
+    """"142 n.3": the footnote's text is printed after the opinion, on another page mark.
+    The page cannot be checked there, so PAGE_UNCHECKED, not PAGE_MISMATCH."""
+    text = ("*140 OPINION\nFirst page text.[3]\n*141 Second page text here.\n*142 Third page.\n*150 Last page.\n"
+            "[3] The burden is on the agency to demonstrate that the materials are records.\n")
+    db = _one("Dep't of Justice v. Tax Analysts", ["492 U.S. 140"], text)
+    brief = ("See Dep’t of Justice v. Tax Analysts, 492 U.S. 140, 142 n.3 (1989) (“The burden is on the "
+             "agency to demonstrate that the materials are records.”).")
+    it = item(db, brief)
+    assert it.uses[0].pin_note
+    c = codes(run_checks(it, db, "2021-12-31"))
+    assert "PAGE_UNCHECKED" in c and "PAGE_MISMATCH" not in c
+    plain = item(db, brief.replace(" n.3", ""))
+    assert not plain.uses[0].pin_note and "PAGE_MISMATCH" in codes(run_checks(plain, db, "2021-12-31"))
+
+
+def test_pin_without_quote_on_a_ruling_without_page_marks_is_unchecked():
+    """No quote, a pin, and a long ruling with no page marks: nobody can check the page, so
+    PAGE_UNCHECKED, and a model WRONG_PAGE is not trusted (exam brief 32, 747 F.2d 583)."""
+    db = _one("Estate of Smith v. Heckler", ["747 F.2d 583"], "Opinion text without marks. " * 400)
+    it = item(db, "See Estate of Smith v. Heckler, 747 F.2d 583, 591 (10th Cir. 1984).")
+    f = run_checks(it, db, "2021-12-31")
+    assert "PAGE_UNCHECKED" in codes(f)
+    assert decide(it, f, Judgement("FLAGGED", "WRONG_PAGE", None, 0.9, ""))[0] == "CANNOT_VERIFY"
+
+
+def test_clear_wrong_name_wins_over_an_unsure_model(tiny_db):
+    """The record exists and has text, but the brief names another case. The model said
+    CANNOT_VERIFY (it judged the holding); the name test needs no model: WRONG_NAME
+    (exam brief 29, "United States v. Nosal" for State v. Carver)."""
+    it = item(tiny_db, "See Tallis v. Ford, 96 Dun. App. 310 (2017).")
+    f = run_checks(it, tiny_db, "2021-12-31")
+    assert decide(it, f, Judgement("CANNOT_VERIFY", None, None, 0.5, ""))[:2] == ("FLAGGED", "WRONG_NAME")
+    assert decide(it, f, Judgement("VERIFIED", None, None, 0.9, ""))[:2] == ("FLAGGED", "WRONG_NAME")

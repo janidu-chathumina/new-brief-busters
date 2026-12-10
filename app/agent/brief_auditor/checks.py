@@ -61,7 +61,8 @@ def _name_tokens(party: str) -> set[str]:
     """
     toks = []
     # Words of letters, digits and ' & . (so "ass'n", "l.l.c" and "&" stay whole).
-    for t in re.findall(r"[a-z0-9'&.]+", party.lower()):
+    # A curly apostrophe is read as a straight one, so "Dep’t" is one word ("dep't").
+    for t in re.findall(r"[a-z0-9'&.]+", party.lower().replace("’", "'").replace("‘", "'")):
         t = t.strip(".")
         t = config.NAME_ABBREVIATIONS.get(t, t)
         # split(): an abbreviation mapped to "" (e.g. "inc") disappears here.
@@ -80,6 +81,29 @@ def _split_parties(name: str) -> tuple[str, str]:
     """
     parts = re.split(r"\s+v\.?\s+|\s+vs\.?\s+", name, maxsplit=1, flags=re.I)
     return (parts[0], parts[1]) if len(parts) == 2 else (name, "")
+
+
+_ACRONYM_RE = re.compile(r"(?:[A-Z]\.){2,6}|[A-Z]{2,6}")
+_INITIAL_SKIP = {"of", "the", "and", "&", "for", "in", "on", "de"}
+
+
+def _acronym(party: str) -> str:
+    """The party's initials if it is printed as initials ("F.D.I.C.", "NLRB"), else ""."""
+    p = party.strip(" ,")
+    return re.sub(r"\.", "", p).lower() if _ACRONYM_RE.fullmatch(p) else ""
+
+
+def _initials(party: str) -> str:
+    """First letters of the party's words ("Federal Deposit Insurance Corp." -> "fdic")."""
+    return "".join(w[0] for w in re.findall(r"[A-Za-z][\w'’]*", party) if w.lower() not in _INITIAL_SKIP).lower()
+
+
+def _same_word(a: str, b: str) -> bool:
+    """Two name words that are one spelling apart: 5+ letters, same first letter and
+    similarity >= 0.8 ("ziglar"/"zigler"). A database name with a typo is not a WRONG_NAME;
+    a planted wrong name is a different name, not one letter changed."""
+    return (len(a) >= 5 and len(b) >= 5 and a[0] == b[0]
+            and difflib.SequenceMatcher(None, a, b).ratio() >= 0.8)
 
 
 def name_compare(brief_name: str, db_name: str) -> tuple[float, bool]:
@@ -101,17 +125,36 @@ def name_compare(brief_name: str, db_name: str) -> tuple[float, bool]:
     Rounded to 2 places for stable thresholds.
     """
     p1, p2 = _split_parties(brief_name)
+    q1, q2 = _split_parties(db_name)
     b1, b2 = _name_tokens(p1), _name_tokens(p2)
-    d1, d2 = map(_name_tokens, _split_parties(db_name))
+    d1, d2 = _name_tokens(q1), _name_tokens(q2)
+    # An agency's initials stand for its full name ("F.D.I.C." = "Federal Deposit Insurance
+    # Corp."): the initials take the full name's words (exam brief 31, Landry v. F.D.I.C.).
+    for brief_p, db_p in ((p1, q1), (p2, q2), (p1, q2), (p2, q1)):
+        acro = _acronym(brief_p)
+        if acro and acro == _initials(db_p):
+            if brief_p is p1:
+                b1 = _name_tokens(db_p)
+            else:
+                b2 = _name_tokens(db_p)
+        acro = _acronym(db_p)
+        if acro and acro == _initials(brief_p):
+            if db_p is q1:
+                d1 = _name_tokens(brief_p)
+            else:
+                d2 = _name_tokens(brief_p)
 
     def contain(a: set[str], b: set[str]) -> float:
         """Share of the smaller word set found in the other one.
 
         Both empty -> 1.0 (nothing to compare, no conflict). One empty -> 0.0.
+        A word matches the same word or a spelling variant (_same_word: "Ziglar" and
+        "Zigler", one letter apart in a 6-letter name).
         """
         if not a or not b:
             return 0.0 if (a or b) else 1.0
-        return len(a & b) / min(len(a), len(b))
+        small, big = (a, b) if len(a) <= len(b) else (b, a)
+        return sum(1 for w in small if w in big or any(_same_word(w, x) for x in big)) / len(small)
 
     straight = round(min(contain(b1, d1), contain(b2, d2)), 2)
     # A name with no " v. " has nothing to swap (its second party is empty).
@@ -191,6 +234,27 @@ def _map_span(idx: list[int], s: int, e: int) -> tuple[int, int]:
     return idx[s], idx[max(s, e - 1)] + 1
 
 
+# Spelling variants made one form, longest ending first: British "-our" (favour), "-ise"
+# (recognise), and the "-or"/"-er" agent nouns (requestor/requester, advisor/adviser).
+_SPELLING = [(re.compile(r"(?<=[a-z]{3})our(s?)$"), r"or\1"),
+             (re.compile(r"(?<=[a-z]{3})is(e|es|ed|ing|ation|ations)$"), r"iz\1"),
+             (re.compile(r"(?<=[a-z]{4})(?:or|er)(s?)$"), r"er\1")]
+
+
+def _canon(word: str) -> str:
+    """A word for fuzzy quote comparing: no quote marks or punctuation, one spelling.
+
+    "\"agency" -> "agency", "withheld.\"" -> "withheld", "requestor" -> "requester".
+    Both the brief's and the ruling's words go through this, so a collision of two real
+    words ("lessor"/"lesser") only matters if a brief swapped exactly those.
+    """
+    w = word.strip("\"'.,;:!?()[]{}*")
+    w = w.replace("judgement", "judgment")
+    for rx, rep in _SPELLING:
+        w = rx.sub(rep, w)
+    return w
+
+
 def locate_quote(db: CaseDB, rec: dict, quote: str, pins: list[int] | None = None):
     """Find the brief's quote in the ruling.
 
@@ -228,23 +292,32 @@ def locate_quote(db: CaseDB, rec: dict, quote: str, pins: list[int] | None = Non
     # fuzzy: best window over sentence-sized chunks
     # No exact match: slide a window of about the quote's length over the ruling's words
     # and keep the most similar one. This finds MISQUOTE candidates and their place.
+    # Words are compared in _canon form: quote marks and punctuation dropped, spelling
+    # variants made one ("requestor" = "requester"), because a brief may leave out the
+    # ruling's internal quote marks ("(internal quotes omitted)") or spell a word its way.
     qw = norm_loose(_BRACKET.sub(" ", _ELLIPSIS.sub(" ", quote))).split()
-    if not qw:
+    qc = [c for c in map(_canon, qw) if c]
+    if not qc:
         return None
     # Every word of the ruling with its start and end offset in the normalised text.
     tw = [(mm.group(0), mm.start(), mm.end()) for mm in re.finditer(r"\S+", norm)]
     words = [w for w, _, _ in tw]
-    qset = set(qw) - _COMMON
-    n = len(qw)
+    wc = [_canon(w) for w in words]
+    qset = set(qc) - _COMMON
+    n = len(qc)
     # A window must share at least half of the quote's content words (and at least 2)
     # before the slower similarity test runs. This keeps the search fast.
     need = max(2, len(qset) // 2)
-    best = (0.0, 0, 0)
     # Move the window by a quarter of the quote length each time.
     step = max(1, n // 4)
+
+    def ratio(j: int, L: int) -> float:
+        # Word-level similarity, 0 to 1 (autojunk off: do not ignore common words).
+        return difflib.SequenceMatcher(None, qc, [w for w in wc[j:j + L] if w], autojunk=False).ratio()
+
+    coarse: list[tuple[float, int]] = []  # (score, start) of each window tried
     for i in range(0, max(1, len(words) - n // 2), step):
-        win = words[i:i + n]
-        if len(qset & set(win)) < need:
+        if len(qset & set(wc[i:i + n])) < need:
             continue
         # Try a few window lengths (quote length +/- 2 words, for added/dropped words)
         # and a few start shifts (half a step back and forward) around this spot.
@@ -252,13 +325,32 @@ def locate_quote(db: CaseDB, rec: dict, quote: str, pins: list[int] | None = Non
             if L <= 0:
                 continue
             for j in (i - step // 2, i, i + step // 2):
-                if j < 0:
-                    continue
-                cand = words[j:j + L]
-                # Word-level similarity, 0 to 1 (autojunk off: do not ignore common words).
-                r = difflib.SequenceMatcher(None, qw, cand, autojunk=False).ratio()
-                if r > best[0]:
-                    best = (r, j, j + len(cand))
+                if 0 <= j < len(words):
+                    coarse.append((ratio(j, L), j))
+    # The coarse steps may miss the exact start: around the best few spots (a ruling
+    # printed twice has two), try every start near it.
+    coarse.sort(reverse=True)
+    spots: list[int] = []
+    for r, j in coarse:
+        if r < config.QUOTE_FUZZY_MIN or len(spots) >= 4:
+            break
+        if all(abs(j - k) > n for k in spots):
+            spots.append(j)
+    cands: list[tuple[float, int, int]] = [(coarse[0][0], coarse[0][1], coarse[0][1] + n)] if coarse else []
+    for a0 in spots:
+        bestj = (0.0, a0, a0 + n)
+        for j in range(max(0, a0 - step), min(len(words), a0 + step + 1)):
+            # Same lengths as the coarse pass: a shorter window would leave out the
+            # quote's last words ("is void" vs "is voidable, not void" lost the "not").
+            for L in (x for x in (n - 2, n, n + 2) if x > 0):
+                r = ratio(j, L)
+                if r > bestj[0] + 1e-9:
+                    bestj = (r, j, min(len(words), j + L))
+        cands.append(bestj)
+    # Highest score wins; on a tie, the court's own opinion beats a dissent or a reprint at
+    # the end of the record (a ruling printed twice puts its footnotes after the dissent).
+    best = max(cands, key=lambda c: (round(c[0], 6), db.opinion_kind(rec, idx[tw[c[1]][1]]) == "majority",
+                                     -c[1]), default=(0.0, 0, 0))
     score, a, b = best
     # Below config.QUOTE_FUZZY_MIN (0.60) the passage is too different to be "the same
     # quote, altered"; the quote is reported as not found.
@@ -266,6 +358,9 @@ def locate_quote(db: CaseDB, rec: dict, quote: str, pins: list[int] | None = Non
         return "QUOTE_NOT_FOUND", None, round(score, 2), ""
     s, e = tw[a][1], tw[b - 1][2]
     found = words[a:b]
+    if score >= 1.0 - 1e-9:
+        # Same words; only quote marks, punctuation or spelling differ.
+        return "QUOTE_EXACT", _map_span(idx, s, e), 1.0, ""
     return "QUOTE_ALTERED", _map_span(idx, s, e), round(score, 2), _word_diff(qw, found)
 
 
@@ -380,6 +475,13 @@ def keyword_change(brief_quote: str, ruling_text: str) -> str | None:
             for y in rw[b0:b1]:
                 if frozenset((x, y)) in swaps:
                     return f"key word '{x}' in the brief, '{y}' in the ruling"
+    # Two words swapped in place ("void, not voidable" for "voidable, not void"): the
+    # alignment above matches "void" to "void" and sees no replaced word, so compare word
+    # by word when both passages have the same length.
+    if len(bw) == len(rw):
+        for x, y in zip(bw, rw):
+            if x != y and frozenset((x, y)) in swaps:
+                return f"key word '{x}' in the brief, '{y}' in the ruling"
     return None
 
 
@@ -573,6 +675,9 @@ def _page_findings(out: list[Finding], db: CaseDB, rec: dict, use: CitationUse, 
         out.append(Finding("PAGE_OK", f"quote on page {p0}{'-' + str(p1) if p1 != p0 else ''}, pin {use.pins}"))
     elif not any(lo <= p <= hi for p in use.pins):
         out.append(Finding("PIN_OUT_OF_RANGE", f"pin {use.pins} outside pages {lo}-{hi}; quote on page {p0}"))
+    elif use.pin_note:
+        # "142 n.3": the footnote's text may be printed pages later (end of the opinion).
+        out.append(Finding("PAGE_UNCHECKED", f"pin is a footnote; its text is printed on page {p0}"))
     else:
         out.append(Finding("PAGE_MISMATCH", f"quote found on page {p0}{'-' + str(p1) if p1 != p0 else ''}, brief cites {use.pins}"))
 
@@ -582,11 +687,21 @@ def _pin_range(out: list[Finding], db: CaseDB, rec: dict, use: CitationUse) -> N
 
     Only for pins in the page-marker reporter. A pin inside the range adds nothing:
     with no quote, code cannot tell if the page is right (the judge may look).
+    A pin nobody can check adds PAGE_UNCHECKED: a parallel-reporter pin, or a ruling with
+    no page marks. Then a model WRONG_PAGE is not trusted (assemble.decide); exam brief 32
+    got a false WRONG_PAGE on 747 F.2d 583, 591, a long ruling with no page marks.
     """
-    if use.pins and db.is_primary_reporter(rec, use.reporter):
-        lo, hi = db.page_range(rec)
-        if not any(lo <= p <= hi for p in use.pins):
-            out.append(Finding("PIN_OUT_OF_RANGE", f"pin {use.pins} outside pages {lo}-{hi}"))
+    if not use.pins:
+        return
+    if not db.is_primary_reporter(rec, use.reporter):
+        out.append(Finding("PAGE_UNCHECKED", "pin cite is in a parallel reporter"))
+        return
+    lo, hi = db.page_range(rec)
+    if not any(lo <= p <= hi for p in use.pins):
+        out.append(Finding("PIN_OUT_OF_RANGE", f"pin {use.pins} outside pages {lo}-{hi}"
+                           + ("" if db.pages_known(rec) else " (estimated)")))
+    elif not db.pages_known(rec):
+        out.append(Finding("PAGE_UNCHECKED", "the ruling text has no page marks"))
 
 
 def codes(findings: list[Finding]) -> set[str]:
@@ -606,6 +721,20 @@ def unavailable_wrong_name(findings: list[Finding]) -> bool:
     """
     return any(f.code == "NAME_MISMATCH" and (f.score or 0) <= config.UNAVAILABLE_WRONG_NAME_MAX
                for f in findings) and "UNAVAILABLE" in codes(findings)
+
+
+def proven_wrong_name(findings: list[Finding]) -> bool:
+    """True when the brief's case name shares (almost) no word with the record's name
+    (NAME_MISMATCH score <= config.UNAVAILABLE_WRONG_NAME_MAX), text or no text.
+
+    Why: the name test needs only the record, so a clear mismatch is a WRONG_NAME whatever
+    the model says about the holding. Exam brief 29 cites "United States v. Nosal" with
+    678 P.2d 842 (State v. Carver); the model answered CANNOT_VERIFY (the quote was not in
+    Carver) and the proven flag was lost. On the practice and golden sets this fires on 2
+    items, both WRONG_NAME.
+    """
+    return any(f.code == "NAME_MISMATCH" and (f.score or 0) <= config.UNAVAILABLE_WRONG_NAME_MAX
+               for f in findings)
 
 
 def proven_misquote(findings: list[Finding]) -> bool:
