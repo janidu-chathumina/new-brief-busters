@@ -1,9 +1,17 @@
-"""Brief Auditor pipeline (PLAN.md section 2): fetch -> extract -> find ->
-lookup/gateway -> checks -> judge -> assemble.
+"""Run the whole audit: one request in, one response out. It never raises.
 
-audit() / audit_with_stats() never raise: any failure becomes an abstain
-response. Step functions are imported by name so tests can monkeypatch
-pipeline.<name> directly.
+Pipeline: this file joins all steps in order:
+fetch -> extract -> find citations -> lookup (Gateway tool, local fallback)
+-> code checks -> AI judge -> assemble (+ shape check).
+
+Why it exists: the entrypoint (main.py) needs one function that always returns one
+valid JSON object. A broken or invalid response fails the run (INVALID_OUTPUT, score 0),
+so every failure falls back to a safe shape:
+- one item fails its checks -> that item gets no findings (it ends as CANNOT_VERIFY);
+- the response fails the shape check -> every item CANNOT_VERIFY (fabricated kept);
+- the whole request fails -> the "abstain" shape (scores 0.3, beats a wrong answer).
+It also times each stage and counts LLM and Gateway calls for the log and the eval
+runner (Speed, Cost and Architecture are scored on these).
 """
 from __future__ import annotations
 
@@ -11,179 +19,195 @@ import json
 import logging
 import re
 import time
-from urllib.parse import urlparse
 
-from . import config
-from .casedb import get_db
-from .fetch import fetch_brief
-from .extract import extract_brief
-from .citations import find_items
-from .checks import run_checks
-from .judge import judge_items
-from .gateway import lookup_citations
+from . import config, security
 from .assemble import abstain, all_cannot_verify, build_response, validate_response
+from .casedb import get_db
+from .checks import run_checks
+from .citations import find_items
 from .datatypes import Finding
+from .extract import extract_brief
+from .fetch import fetch_brief
+from .gateway import lookup_citations
+from .judge import judge_items
 
-logger = logging.getLogger(__name__)
-
-_AS_OF_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-_LINK_LOCAL_V4_PREFIX = "169.254."
-_METADATA_HOSTS = {"metadata.google.internal"}
-_METADATA_V6_HOST = "fd00:ec2::254"
-
-
-def _bad_host(host: str) -> bool:
-    host = (host or "").lower()
-    return (
-        host.startswith(_LINK_LOCAL_V4_PREFIX)
-        or host in _METADATA_HOSTS
-        or host == _METADATA_V6_HOST
-    )
+log = logging.getLogger("brief_auditor")
 
 
-def _check_url(url: str) -> str | None:
-    if url.startswith("file://"):
-        if not config.ALLOW_FILE_URLS:
-            return "file:// brief_url is not allowed"
-    elif not (url.startswith("https://") or url.startswith("http://")):
-        return "brief_url must be http(s)"
+def _validate_request(req) -> str | None:
+    """Check the request object; return an error message, or None if it is fine.
 
-    parsed = urlparse(url)
-    if parsed.username or parsed.password:
-        return "brief_url must not contain credentials"
-    if _bad_host(parsed.hostname or ""):
-        return "brief_url points at a metadata/link-local host"
-    return None
-
-
-def _check_request(request) -> str | None:
-    if not isinstance(request, dict):
-        return "request is not a JSON object"
-
-    task = request.get("task")
-    if task is not None and task != "brief_auditor":
-        return f"unsupported task: {task!r}"
-
-    brief_url = request.get("brief_url")
-    if not isinstance(brief_url, str):
-        return "brief_url is missing or not a string"
-    reason = _check_url(brief_url)
-    if reason:
-        return reason
-
-    as_of = request.get("as_of")
-    if not isinstance(as_of, str) or not _AS_OF_RE.match(as_of):
-        return "as_of is missing or not a YYYY-MM-DD date"
-
-    return None
-
-
-def _timed(stats: dict, name: str, fn):
-    t0 = time.monotonic()
-    result = fn()
-    stats["stages"][name] = round(time.monotonic() - t0, 3)
-    return result
-
-
-def reconcile_with_gateway(items, db, stats):
-    """Ask the Gateway about every cited key once, in brief order.
-
-    TODO(M9): reconcile a Gateway hit with items our local lookup missed.
-    For now we only record whether the Gateway answered at all.
+    Needs a dict, task "brief_auditor" (or missing), a brief_url and an as_of date.
+    The scripted exam sends the request object itself (there is no "prompt" field).
+    Why: a bad request gets a clear abstain reason instead of a crash later.
     """
-    seen = set()
-    keys = []
-    for item in items:
-        for use in item.uses:
-            if use.key not in seen:
-                seen.add(use.key)
-                keys.append(use.key)
-    answer = lookup_citations(keys, stats)
-    if answer is None:
-        return items
-    return items
+    if not isinstance(req, dict):
+        return "request is not a JSON object"
+    # A missing task is accepted (local tools may leave it out); any other value is not.
+    if req.get("task") not in (None, "brief_auditor"):
+        return f"unexpected task {req.get('task')!r}"
+    url = req.get("brief_url")
+    # Scheme, host and credential rules live in security.check_brief_url (file:// only
+    # when ALLOW_FILE_URLS=1). The reason never repeats the URL.
+    if not isinstance(url, str):
+        return "missing or invalid brief_url"
+    reason = security.check_brief_url(url, scripted=True)
+    if reason:
+        return f"brief_url refused: {reason}"
+    as_of = req.get("as_of")
+    # Matches an ISO date like "2026-06-30". The overrule check compares dates as text,
+    # so this exact form is required.
+    if not isinstance(as_of, str) or not re.match(r"^\d{4}-\d{2}-\d{2}$", as_of):
+        return "missing or invalid as_of"
+    return None
 
 
-def _log_audit_done(stats: dict) -> None:
-    logger.info(json.dumps({
-        "event": "audit_done",
-        "total": stats.get("total"),
-        "items": stats.get("items"),
-        "stages": stats.get("stages"),
-        "llm_calls": stats.get("llm_calls", 0),
-        "gateway": stats.get("gateway"),
-    }))
+def reconcile_with_gateway(items, db, stats: dict) -> None:
+    """Look the citations up through the Gateway tool and fix item records if needed.
+
+    Makes ONE Gateway tools/call per brief with every citation key (Architecture
+    credit counts tool calls that go through the Gateway). Changes items in place.
+    Rules:
+    - the Gateway answer wins when it names a record (it is the "official" lookup);
+    - if the Gateway is off, down or slow (lookup_citations returns None), the local
+      index answer stands, so a Gateway problem never costs us a brief;
+    - if the Gateway finds nothing but the local index did, local is kept (a wrong
+      FABRICATED_CASE would be a confident wrong flag).
+    Disagreements are logged as warnings so they can be checked.
+    """
+    # Every key once, in order (dict.fromkeys removes repeats but keeps the order).
+    keys = list(dict.fromkeys(u.key for it in items for u in it.uses))
+    gw = lookup_citations(keys, stats)
+    if gw is None:
+        return  # Gateway not available: keep the local lookup results
+    for it in items:
+        # case_ids the Gateway gave for any use of this item (parallel cites included).
+        ids = [gw.get(u.key) for u in it.uses if gw.get(u.key)]
+        if ids:
+            if it.record is None or it.record["case_id"] not in ids:
+                rec = db.by_id.get(ids[0])
+                # Only switch if the local database also has that record (it holds the
+                # text the checks and the evidence need).
+                if rec:
+                    log.warning("gateway/local disagree on %s: using %s", it.key, ids[0])
+                    it.record = rec
+        elif it.record is not None:
+            log.warning("gateway found no record for %s but the local index did; keeping local", it.key)
 
 
-def audit_with_stats(request) -> tuple[dict, dict]:
+def audit_with_stats(request: dict) -> tuple[dict, dict]:
+    """Run the full audit for one request; return (response, stats).
+
+    The response is always one valid JSON-ready dict (items, or the abstain shape).
+    Stats hold the time of each stage in seconds, OCR pages, warnings, LLM calls and
+    the Gateway status. They go to the log and the eval runner, never to the response.
+    The deadline (config.DEADLINE_SECONDS, 60 s) is passed to the judge: after it, the
+    remaining citations get a code-only verdict, so we answer well before the 120 s
+    silence limit (the exam allows about 75 s per brief on average).
+    """
+    t0 = time.monotonic()
+    deadline = t0 + config.DEADLINE_SECONDS
     stats: dict = {"stages": {}}
-    t_start = time.monotonic()
+
+    def stage(name: str, start: float):
+        """Record how long one stage took, in seconds (rounded to milliseconds)."""
+        stats["stages"][name] = round(time.monotonic() - start, 3)
+
     try:
-        reason = _check_request(request)
-        if reason:
-            resp = abstain(reason)
-            stats["total"] = round(time.monotonic() - t_start, 3)
-            stats["items"] = len(resp.get("items", []))
-            _log_audit_done(stats)
-            return resp, stats
-
-        deadline = t_start + config.DEADLINE_SECONDS
-        url = request["brief_url"]
+        err = _validate_request(request)
+        if err:
+            return abstain(err), stats
         as_of = request["as_of"]
-        hint = request.get("brief_format")
 
-        db = _timed(stats, "db", get_db)
-        data, fmt = _timed(stats, "fetch", lambda: fetch_brief(url, hint=hint))
-        doc = _timed(stats, "extract", lambda: extract_brief(data, fmt))
+        # Step 4 needs the database; it loads once per process (cold start ~1-2 s).
+        s = time.monotonic()
+        db = get_db()
+        stage("db", s)
+
+        # Step 1: download the brief (brief_format is only a hint; the bytes decide).
+        s = time.monotonic()
+        data, fmt = fetch_brief(request["brief_url"], hint=request.get("brief_format"))
+        stage("fetch", s)
+
+        # Step 2: text extraction (struck / hidden text removed, OCR for scans).
+        s = time.monotonic()
+        doc = extract_brief(data, fmt)
+        stage("extract", s)
+        # Security check (never breaks the audit): flags go to the log (kinds and counts
+        # only, never brief text or the URL) and to stats; the report is reused by assemble.
+        sec = None
+        try:
+            sec = security.scan_brief(doc, data if fmt == "pdf" else None)
+            kinds = dict(sec.kinds())
+            stats["security"] = kinds
+            if kinds:
+                log.warning(json.dumps({"event": "security_flags", "kinds": kinds}))
+        except Exception as e:
+            log.warning("security scan failed: %s", type(e).__name__)
+            stats["security"] = {}
         stats["ocr_pages"] = doc.ocr_pages
         stats["warnings"] = doc.warnings
 
-        items = _timed(stats, "find", lambda: find_items(doc, db))
-        items = _timed(stats, "gateway", lambda: reconcile_with_gateway(items, db, stats))
+        # Step 3: find citations and group them into items (local lookup included).
+        s = time.monotonic()
+        items = find_items(doc, db)
+        stage("find", s)
 
-        findings: dict = {}
-        t0 = time.monotonic()
-        for item in items:
+        # Step 4: one Gateway lookup per brief; the local index is the fallback.
+        s = time.monotonic()
+        reconcile_with_gateway(items, db, stats)
+        stage("gateway", s)
+
+        # Step 5: code checks, item by item.
+        s = time.monotonic()
+        findings = {}
+        for it in items:
             try:
-                findings[item.key] = run_checks(item, db, as_of)
-            except Exception as exc:
-                logger.warning("checks failed for %s: %s", item.key, type(exc).__name__)
-                findings[item.key] = [Finding("CHECK_ERROR", type(exc).__name__)]
-        stats["stages"]["checks"] = round(time.monotonic() - t0, 3)
+                findings[it.key] = run_checks(it, db, as_of)
+            except Exception as e:  # one bad item must not sink the brief
+                # Only the error type is logged, never brief text (the brief is
+                # untrusted data). No findings means no positive proof, so the item
+                # cannot become VERIFIED.
+                log.warning("checks failed for %s: %s", it.key, type(e).__name__)
+                findings[it.key] = [Finding("CHECK_ERROR", "the code checks crashed for this item")]
+        stage("checks", s)
 
-        judgements = _timed(
-            stats, "judge", lambda: judge_items(items, findings, db, as_of, deadline, stats)
-        )
+        # Step 6: the AI judge, for every citation with ruling text, exact quotes too (parallel
+        # calls). Code alone decides only not-found and no-text citations.
+        s = time.monotonic()
+        judgements = judge_items(items, findings, db, as_of, deadline, stats)
+        stage("judge", s)
 
-        resp = _timed(
-            stats, "assemble", lambda: build_response(items, findings, judgements, db, as_of, doc)
-        )
+        # Step 7: verdict rules, evidence cut by code, security scrub.
+        s = time.monotonic()
+        resp = build_response(items, findings, judgements, db, as_of, doc, security=sec)
+        stage("assemble", s)
 
-        problems = validate_response(resp)
-        if problems:
-            for problem in problems[:3]:
-                logger.warning("validate_response problem: %s", problem)
+        # Last guard: a response with the wrong shape fails the whole run (score 0).
+        errs = validate_response(resp)
+        if errs:
+            log.error("invalid response, falling back: %s", errs[:3])
+            # First fallback: every item CANNOT_VERIFY (FABRICATED_CASE items are kept).
             resp = all_cannot_verify(resp)
-            problems = validate_response(resp)
-            if problems:
+            if validate_response(resp):
+                # Second fallback: still invalid, so abstain on the whole brief.
                 resp = abstain("could not build a valid response")
-
-        stats["total"] = round(time.monotonic() - t_start, 3)
+        stats["total"] = round(time.monotonic() - t0, 3)
         stats["items"] = len(resp.get("items", []))
-        stats.setdefault("llm_calls", 0)
-        stats.setdefault("gateway", "off")
-        _log_audit_done(stats)
+        # One JSON log line per request: total time, item count, stage times, LLM calls
+        # and Gateway status ("ok" means the Architecture tool call worked).
+        log.info(json.dumps({"event": "audit_done", **{k: stats[k] for k in ("total", "items", "stages")},
+                             "llm_calls": stats.get("llm_calls", 0), "gateway": stats.get("gateway")}))
         return resp, stats
+    except Exception as e:
+        # Any failure (fetch, extraction, database load ...): log it and abstain, so the
+        # caller still gets valid JSON. Only the error type goes into the response.
+        # Only the class is logged: a fetch error message can hold the presigned URL.
+        log.error("audit failed: %s", type(e).__name__)
+        stats["error"] = type(e).__name__
+        return abstain(f"internal error: {type(e).__name__}"), stats
 
-    except Exception as exc:
-        logger.exception("audit failed")
-        stats["error"] = f"{type(exc).__name__}: {exc}"[:300]
-        resp = abstain(f"internal error: {type(exc).__name__}")
-        stats["total"] = round(time.monotonic() - t_start, 3)
-        stats["items"] = 0
-        return resp, stats
 
-
-def audit(request) -> dict:
-    resp, _stats = audit_with_stats(request)
-    return resp
+def audit(request: dict) -> dict:
+    """Run the audit and return only the response object (what the entrypoint returns)."""
+    return audit_with_stats(request)[0]

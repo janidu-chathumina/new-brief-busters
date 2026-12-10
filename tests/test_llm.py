@@ -1,0 +1,75 @@
+"""LLM strategy: LLM_PROVIDER picks the backend; the TR key is cached and renewed."""
+import pytest
+
+from brief_auditor import config, llm
+
+
+def test_bedrock_is_default_and_keeps_its_settings(monkeypatch):
+    monkeypatch.setattr(config, "LLM_PROVIDER", "bedrock")
+    m = llm.build_model("some-model", 123)
+    assert type(m).__name__ == "BedrockModel"
+    cfg = m.get_config()
+    assert cfg["model_id"] == "some-model" and cfg["max_tokens"] == 123 and cfg["temperature"] == 0
+
+
+def test_tr_builds_anthropic_model_with_fetched_key(monkeypatch):
+    pytest.importorskip("anthropic")
+    monkeypatch.setattr(config, "LLM_PROVIDER", "tr")
+    monkeypatch.setattr(llm, "_tr_api_key", lambda: "k-test")
+    m = llm.build_model("claude-haiku-4-5", 99)
+    assert type(m).__name__ == "AnthropicModel"
+    cfg = m.get_config()
+    assert cfg["model_id"] == "claude-haiku-4-5" and cfg["max_tokens"] == 99
+    assert cfg["params"] == {"temperature": 0}
+
+
+def test_tr_key_is_cached_then_renewed(monkeypatch):
+    monkeypatch.setattr(config, "TR_TOKEN_API", "https://tokens.test/v1/anthropic/token")
+    monkeypatch.setattr(config, "TR_WORKSPACE_ID", "ws-1")
+    monkeypatch.setattr(llm, "_tr_key", None)
+    calls = []
+
+    class Resp:
+        def raise_for_status(self): pass
+        def json(self): return {"anthropic_api_key": f"key{len(calls)}"}
+
+    def post(url, json, timeout):
+        calls.append((url, json))
+        return Resp()
+
+    import httpx
+    monkeypatch.setattr(httpx, "post", post)
+    assert llm._tr_api_key() == "key1" and llm._tr_api_key() == "key1"
+    assert calls == [("https://tokens.test/v1/anthropic/token", {"workspace_id": "ws-1"})]
+    t = llm._tr_key[1]
+    monkeypatch.setattr(llm, "_tr_key", (llm._tr_key[0], t - llm._TR_KEY_MAX_AGE - 1))
+    assert llm._tr_api_key() == "key2"
+
+
+def test_tr_without_config_fails_clearly(monkeypatch):
+    monkeypatch.setattr(config, "TR_TOKEN_API", "")
+    monkeypatch.setattr(llm, "_tr_key", None)
+    with pytest.raises(RuntimeError, match="TR_TOKEN_API"):
+        llm._tr_api_key()
+
+
+def test_dotenv_fills_unset_vars_only(tmp_path, monkeypatch):
+    env = tmp_path / ".env"
+    env.write_text("# comment\nLLM_X_NEW=from-file\nexport LLM_X_QUOTED='q v'\nLLM_X_SET=file\nbad line\n")
+    monkeypatch.delenv("LLM_X_NEW", raising=False)
+    monkeypatch.delenv("LLM_X_QUOTED", raising=False)
+    monkeypatch.setenv("LLM_X_SET", "shell")
+    config.load_dotenv(env)
+    import os
+    assert (os.environ["LLM_X_NEW"], os.environ["LLM_X_QUOTED"], os.environ["LLM_X_SET"]) == ("from-file", "q v", "shell")
+    monkeypatch.delenv("LLM_X_NEW"); monkeypatch.delenv("LLM_X_QUOTED")
+    config.load_dotenv(tmp_path / "missing.env")  # no file: no error
+
+
+def test_unknown_provider_fails_at_import(monkeypatch):
+    import importlib
+    monkeypatch.setenv("LLM_PROVIDER", "nope")
+    with pytest.raises(ValueError, match="LLM_PROVIDER"):
+        importlib.reload(config)
+    monkeypatch.setenv("LLM_PROVIDER", "bedrock")  # not delenv: a local .env would fill in "tr"
+    importlib.reload(config)

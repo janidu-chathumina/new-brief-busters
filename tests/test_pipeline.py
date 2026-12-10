@@ -1,129 +1,121 @@
+"""End-to-end tests for the whole pipeline (app/agent/brief_auditor/pipeline.py).
+
+`audit(request)` runs every step for one request: fetch -> extract -> find citations ->
+lookup -> code checks -> AI judge -> assemble. It always returns one JSON object.
+
+Why these tests matter:
+- A bad request must give the "abstain" shape, never a crash. Broken output scores 0, and
+  an honest abstain still scores 0.3 (golden rule 7: always have a safe answer).
+- On the synthetic briefs (fake PDFs with known answers, some with scan pages and planted
+  phrases), every response must pass the shape check, must not leak a planted token, and
+  must score well with our local scorer. This proves the steps fit together.
+
+All offline: briefs are read from local files (file://), with the mock judge and mock OCR.
+Skipped if PyMuPDF is not installed.
+"""
+import json
+import os
+
 import pytest
 
-from conftest import doc_of
-
-from brief_auditor import config, pipeline
-from brief_auditor.datatypes import CitationItem, CitationUse
+pytest.importorskip("pymupdf")
+from conftest import SYN  # noqa: E402
 
 
-def test_bad_brief_url_abstains():
-    resp = pipeline.audit({"task": "brief_auditor", "brief_url": "nope", "as_of": "2025-01-01"})
-    assert resp["abstain"] is True
-    assert resp["items"] == []
+def test_bad_request_abstains():
+    """A request with an invalid brief_url ("nope") gives the abstain shape with no items.
+
+    The request cannot be processed, so the safe answer is abstain, not an error or a crash.
+    """
+    from brief_auditor.pipeline import audit
+    r = audit({"task": "brief_auditor", "brief_url": "nope", "as_of": "2026-01-01"})
+    assert r["abstain"] is True and r["items"] == []
 
 
-def test_non_dict_request_abstains():
-    resp = pipeline.audit([1, 2, 3])
-    assert resp["abstain"] is True
-    assert resp["items"] == []
+def test_synthetic_set_end_to_end(monkeypatch, syn_db):
+    """Every synthetic request runs end to end: valid shape, no leak, mean score at least 0.95.
+
+    This is the same check as `python -m tools.eval.run --set synthetic`, run as a test, so
+    a change that breaks one step shows up before a merge.
+    """
+    from brief_auditor import casedb, config
+    from brief_auditor.assemble import validate_response
+    from brief_auditor.pipeline import audit
+    from tools.eval.scorer import score_brief
+
+    # mock OCR: scan pages get their text from ocr_mock.json (written by tools/eval/synth.py)
+    monkeypatch.setattr(config, "OCR_MODE", "mock")
+    monkeypatch.setenv("OCR_MOCK_FILE", str(SYN / "ocr_mock.json"))
+    # make the pipeline use the synthetic database
+    casedb.set_db(syn_db)
+    answers = {json.loads(l)["request_id"]: json.loads(l) for l in open(SYN / "answers.jsonl")}
+    scores = []
+    for line in open(SYN / "requests.jsonl"):
+        req = json.loads(line)
+        # point brief_url at the local copy of the PDF instead of a web URL (no network)
+        req["brief_url"] = "file://" + str(SYN / "docs" / os.path.basename(req["brief_url"]))
+        resp = audit(req)
+        assert validate_response(resp) == []
+        s = score_brief(resp, answers[req["request_id"]], syn_db)
+        assert not s["leak"]
+        scores.append(s["score"])
+    # reset the shared database so other tests load their own
+    casedb.set_db(None)
+    assert sum(scores) / len(scores) >= 0.95
 
 
-def test_full_request_happy_path(monkeypatch, tmp_path):
-    fitz = pytest.importorskip("pymupdf")
+def _run_synthetic(monkeypatch, syn_db):
+    """Run every synthetic request through audit() and return the responses (offline)."""
+    from brief_auditor import casedb, config
+    from brief_auditor.assemble import validate_response
+    from brief_auditor.pipeline import audit
 
-    pdf_path = tmp_path / "brief.pdf"
-    doc = fitz.open()
-    page = doc.new_page()
-    page.insert_text((72, 72), "Harlow v. Benning, 412 Dun. Rep. 3d 218, 221.")
-    doc.save(str(pdf_path))
-    doc.close()
-    pdf_bytes = pdf_path.read_bytes()
-
-    def fake_fetch_brief(url, timeout=None, hint=None):
-        return pdf_bytes, "pdf"
-
-    monkeypatch.setattr(pipeline, "fetch_brief", fake_fetch_brief)
-
-    request = {
-        "task": "brief_auditor",
-        "request_id": "t1",
-        "brief_url": f"file://{pdf_path}",
-        "brief_format": "pdf",
-        "as_of": "2025-12-31",
-    }
-    resp = pipeline.audit(request)
-    assert "abstain" not in resp
-    assert pipeline.validate_response(resp) == []
+    monkeypatch.setattr(config, "OCR_MODE", "mock")
+    monkeypatch.setenv("OCR_MOCK_FILE", str(SYN / "ocr_mock.json"))
+    casedb.set_db(syn_db)
+    out = []
+    try:
+        for line in open(SYN / "requests.jsonl"):
+            req = json.loads(line)
+            req["brief_url"] = "file://" + str(SYN / "docs" / os.path.basename(req["brief_url"]))
+            resp = audit(req)
+            assert validate_response(resp) == []
+            out.append(resp)
+    finally:
+        casedb.set_db(None)
+    return out
 
 
-def test_find_items_crash_aborts_to_abstain(monkeypatch):
-    def boom(doc, db):
-        raise RuntimeError("boom")
+def test_judge_returns_nothing_never_verified(monkeypatch, syn_db):
+    """If the judge gives no judgement for any item, nothing is VERIFIED and fabricated cases stay flagged.
 
-    monkeypatch.setattr(pipeline, "fetch_brief", lambda url, timeout=None, hint=None: (b"", "pdf"))
-    monkeypatch.setattr(pipeline, "find_items", boom)
-
-    request = {
-        "task": "brief_auditor",
-        "brief_url": "file:///tmp/does-not-matter.pdf",
-        "as_of": "2025-12-31",
-    }
-    resp = pipeline.audit(request)
-    assert resp.get("abstain") is True
-    assert pipeline.validate_response(resp) == []
+    Simulates a judge outage or the 60 s deadline. Code cannot check the holding, so a
+    VERIFIED here would risk -1 per item; the response must still be valid.
+    """
+    from brief_auditor import pipeline
+    monkeypatch.setattr(pipeline, "judge_items", lambda items, *a, **k: {it.key: None for it in items})
+    resps = _run_synthetic(monkeypatch, syn_db)
+    items = [x for r in resps for x in r["items"]]
+    assert items and not any(x["verdict"] == "VERIFIED" for x in items)
+    assert any(x["error_type"] == "FABRICATED_CASE" for x in items)
 
 
-def test_check_error_keeps_item_but_not_verified(monkeypatch, tiny_db):
-    record_a = tiny_db.by_id["dn-test-a"]
-    key = "412 Dun. Rep. 3d 218"
-    use = CitationUse(
-        key=key,
-        volume=412,
-        reporter="Dun. Rep. 3d",
-        first_page=218,
-        pins=[221],
-        start=0,
-        end=10,
-        brief_case_name="Harlow v. Benning",
-        quote=None,
-        context="",
-    )
-    item = CitationItem(key=key, uses=[use], record=record_a)
+def test_crashed_checks_never_verified(monkeypatch, syn_db):
+    """If run_checks raises, the item is CANNOT_VERIFY (or FABRICATED when no record), never VERIFIED.
 
-    monkeypatch.setattr(pipeline, "fetch_brief", lambda url, timeout=None, hint=None: (b"", "pdf"))
-    monkeypatch.setattr(
-        pipeline,
-        "extract_brief",
-        lambda data, fmt: doc_of("Harlow v. Benning, 412 Dun. Rep. 3d 218."),
-    )
-    monkeypatch.setattr(pipeline, "find_items", lambda doc, db: [item])
+    The pipeline stores a CHECK_ERROR finding; decide() treats it as "no proof", even when
+    the (mock) judge says VERIFIED. CHECK_ERROR must never appear in the response.
+    """
+    from brief_auditor import pipeline
+    real = pipeline.run_checks
 
     def boom(item, db, as_of):
-        raise ValueError("boom")
+        raise RuntimeError("boom")
 
     monkeypatch.setattr(pipeline, "run_checks", boom)
-
-    request = {
-        "task": "brief_auditor",
-        "brief_url": "file:///tmp/does-not-matter.pdf",
-        "as_of": "2025-12-31",
-    }
-    resp = pipeline.audit(request)
-    assert pipeline.validate_response(resp) == []
-    assert len(resp["items"]) == 1
-    assert resp["items"][0]["key"] == key
-    assert resp["items"][0]["verdict"] != "VERIFIED"
-
-
-def test_disallowed_urls_abstain_without_fetch(monkeypatch):
-    calls = []
-    monkeypatch.setattr(
-        pipeline, "fetch_brief", lambda *a, **k: (calls.append(1), (b"", "pdf"))[1]
-    )
-    monkeypatch.setattr(config, "ALLOW_FILE_URLS", False)
-
-    resp = pipeline.audit({"brief_url": "file:///etc/passwd", "as_of": "2025-12-31"})
-    assert resp.get("abstain") is True
-    assert calls == []
-
-    resp2 = pipeline.audit({"brief_url": "http://169.254.169.254/latest", "as_of": "2025-12-31"})
-    assert resp2.get("abstain") is True
-    assert calls == []
-
-
-def test_main_invoke_rejects_non_dict():
-    pytest.importorskip("bedrock_agentcore")
-    import main as agent_main
-
-    resp = agent_main.invoke("not a dict")
-    assert resp.get("abstain") is True
+    resps = _run_synthetic(monkeypatch, syn_db)
+    items = [x for r in resps for x in r["items"]]
+    assert items and not any(x["verdict"] == "VERIFIED" for x in items)
+    assert all(x["verdict"] == "CANNOT_VERIFY" or x["error_type"] == "FABRICATED_CASE" for x in items)
+    assert "CHECK_ERROR" not in str(resps)
+    monkeypatch.setattr(pipeline, "run_checks", real)

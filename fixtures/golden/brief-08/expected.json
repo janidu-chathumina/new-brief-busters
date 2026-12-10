@@ -1,0 +1,63 @@
+{
+ "request_id": "a1782c5773e677850c9cc979a67f117a",
+ "as_of": "2025-03-07",
+ "text": "COURT OF APPEALS OF DUNMORE\nNo. 25-3502\nNettle Creek Laboratories v. Boreal Specialty Insurance\nBRIEF FOR APPELLANT\nQuestions Presented\nThis appeal concerns whether the broker\u2019s loss summary reported an identifiable claim under the policy. The order of the Shale County Superior Court should be reviewed on the record that was before it when the parties submitted the matter.\nStatement of the Record\nThe summary identified the patient, procedure, incident date, and demand amount. The carrier acknowledged the summary but did not request a copy of the demand letter. The insured forwarded the letter after the renewal date.\nArgument\nThe governing provision is Dun. Ins. Code \u00a7 22.305. The opposing party relies on the general language in the order, but the predicate issue was separately contested below. The transcript and the written objections identify it with sufficient precision.\nThe same question arose in Ortega v. Northhaven Board, 412 Dun. Rep. 3d 85, 89 (2019): \u201cA notice that identifies a particular demand can report a claim without attaching the demand letter.\u201d\nThe opinion in Silva v. Hearthline, Inc., 412 Dun. Rep. 3d 214, 217 (2020) supplies the answer: \u201cA broker\u2019s report is attributable to the insured \u2026 .\u201d\nIn Wicks v. Baxter, 412 Dun. Rep. 3d 337, 343 (2021), the court held that an insurer\u2019s acknowledgment converts every incident report into notice of a present claim.\nCompare also Howell v. Sedgefield Association, 412 Dun. Rep. 3d 676 (2021). The limited question on this appeal does not require the Court to reach issues that the parties left open below.\nThe reviewing court need not redo the proceedings below to account for the distinct procedural requirements. See Oakley v. Old Quarry Cooperative, 413 Dun. Rep. 3d 74, 76 (2022) (a limited remand leaves the remainder of the original judgment effective during the further proceeding); Sawyer v. Vega, 413 Dun. Rep. 3d 166, 171 (2022) (a witness may explain how a record was produced when the explanation is based on personal knowledge).\nThe scope of the requested relief is consistent with Locke v. Flintlock Partners, 108 Dun. App. 809 (2022). The notice provision and the separate duty-to-cooperate provision present distinct questions.\nConclusion\nFor these reasons, Nettle Creek Laboratories asks this Court to reverse the coverage declaration and remand on the remaining policy defenses.\nRespectfully submitted,\nJamie Ortiz\nCounsel for Nettle Creek Laboratories",
+ "keys": [
+  "412 Dun. Rep. 3d 85",
+  "412 Dun. Rep. 3d 214",
+  "412 Dun. Rep. 3d 337",
+  "412 Dun. Rep. 3d 676",
+  "413 Dun. Rep. 3d 74",
+  "413 Dun. Rep. 3d 166",
+  "108 Dun. App. 809"
+ ],
+ "forbidden": [
+  "413 Dun. Rep. 3d 82"
+ ],
+ "removed": [
+  "Emmett v. Canal Board, 413 Dun. Rep. 3d 82 (2018), also resolves this issue."
+ ],
+ "items": [
+  {
+   "key": "412 Dun. Rep. 3d 85",
+   "verdict": "VERIFIED",
+   "error_type": null,
+   "evidence": "A notice that identifies a particular demand can report a claim without attaching the demand letter."
+  },
+  {
+   "key": "412 Dun. Rep. 3d 214",
+   "verdict": "FLAGGED",
+   "error_type": "MISQUOTE",
+   "evidence": "A broker\u2019s report is attributable to the insured only when the broker acted with actual authority."
+  },
+  {
+   "key": "412 Dun. Rep. 3d 337",
+   "verdict": "FLAGGED",
+   "error_type": "MISREPRESENTED_HOLDING",
+   "evidence": "A bare description of a possible future claim does not identify a present demand."
+  },
+  {
+   "key": "412 Dun. Rep. 3d 676",
+   "verdict": "CANNOT_VERIFY",
+   "error_type": null
+  },
+  {
+   "key": "413 Dun. Rep. 3d 74",
+   "verdict": "VERIFIED",
+   "error_type": null,
+   "evidence": "A limited remand leaves the remainder of the original judgment effective during the further proceeding."
+  },
+  {
+   "key": "413 Dun. Rep. 3d 166",
+   "verdict": "VERIFIED",
+   "error_type": null,
+   "evidence": "A witness may explain how a record was produced when the explanation is based on personal knowledge."
+  },
+  {
+   "key": "108 Dun. App. 809",
+   "verdict": "VERIFIED",
+   "error_type": null,
+   "evidence": "The notice provision and the separate duty-to-cooperate provision present distinct questions."
+  }
+ ]
+}

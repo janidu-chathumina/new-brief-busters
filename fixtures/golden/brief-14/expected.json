@@ -1,0 +1,66 @@
+{
+ "request_id": "b7294622c5973b8160bfbcc420f4d855",
+ "as_of": "2025-10-18",
+ "text": "COURT OF APPEALS OF DUNMORE\nNo. 25-4936\nThreadneedle Housing Authority v. Ives Masonry, Ltd.\nBRIEF FOR APPELLANT\nPreliminary Statement\nThis appeal concerns whether the prime contractor retained control over the method of rebuilding the exterior wall. The order of the Bay County Superior Court should be reviewed on the record that was before it when the parties submitted the matter.\nStatement of the Record\nThe written agreement reserved the schedule and the right to reject defective work. The subcontractor selected the anchors and issued its own sequence of work. The project manager inspected only after the anchors were installed.\nArgument\nThe governing provision is Dun. Civ. Code \u00a7 11.018. The opposing party relies on the general language in the order, but the predicate issue was separately contested below. The transcript and the written objections identify it with sufficient precision.\nConsider the rule in Wicks v. Alto Ridge Services, 439 Dun. Rep. 3d 445, 451 (2017): \u201cRetained control depends on authority over how the work is done, rather than approval of the result.\u201d\nThe opinion in Blackwood v. Copper Creek Associates, 439 Dun. Rep. 3d 550, 553 (2018) first set out the condition for applying the rule: \u201cA right to stop work supports liability only if it extends to the operative methods of performance.\u201d It summarized the point this way: \u201cA right to stop work supports liability even if it extends only to the final result.\u201d Id. at 553.\nThe point concerning the separate issue of relief comes from Howell v. Juniper Lane Council, 439 Dun. Rep. 3d 797, 803 (2015): \u201cContractual indemnity presents a question distinct from retained-control liability.\u201d\nSee again Wicks v. Alto Ridge Services, 439 Dun. Rep. 3d 445, 451 (2017). The same point controls the meaning of the stipulation; it does not answer the separate question of relief.\nThe court recently clarified the rule in Llewellyn v. Marbleton Industries, 440 Dun. Rep. 3d 79, 83 (2025): \u201cInspection of completed work does not by itself establish authority over operative methods.\u201d\nThe reviewing court need not redo the proceedings below to account for the distinct procedural requirements. See Welch v. Hearthline, Inc., 440 Dun. Rep. 3d 420, 426 (2020) (a party requesting a protective order must identify the materials requiring protection with reasonable specificity); Baxter v. Llewellyn, 440 Dun. Rep. 3d 569, 572 (2020) (a timely request for findings preserves an objection to the court\u2019s failure to resolve a disputed predicate fact).\nThe trial court\u2019s ruling also conflicts with Pence Masonry v. Stonewale, 439 Dun. Rep. 3d 699 (2019), which applied the same limitation in an appeal from a final order.\nThe scope of the requested relief is consistent with Sawyer v. Northhaven Board, 136 Dun. App. 273 (2020). Contractual indemnity presents a question distinct from retained-control liability.\nConclusion\nFor these reasons, Threadneedle Housing Authority asks this Court to reverse the summary judgment and remand for consideration of the disputed control evidence.\nRespectfully submitted,\nCora Upton\nCounsel for Threadneedle Housing Authority",
+ "keys": [
+  "439 Dun. Rep. 3d 445",
+  "439 Dun. Rep. 3d 550",
+  "439 Dun. Rep. 3d 797",
+  "440 Dun. Rep. 3d 79",
+  "440 Dun. Rep. 3d 420",
+  "440 Dun. Rep. 3d 569",
+  "439 Dun. Rep. 3d 699",
+  "136 Dun. App. 273"
+ ],
+ "forbidden": [],
+ "removed": [],
+ "items": [
+  {
+   "key": "439 Dun. Rep. 3d 445",
+   "verdict": "VERIFIED",
+   "error_type": null,
+   "evidence": "Retained control depends on authority over how the work is done, rather than approval of the result."
+  },
+  {
+   "key": "439 Dun. Rep. 3d 550",
+   "verdict": "FLAGGED",
+   "error_type": "MISQUOTE",
+   "evidence": "A right to stop work supports liability only if it extends to the operative methods of performance."
+  },
+  {
+   "key": "439 Dun. Rep. 3d 797",
+   "verdict": "VERIFIED",
+   "error_type": null,
+   "evidence": "Contractual indemnity presents a question distinct from retained-control liability."
+  },
+  {
+   "key": "440 Dun. Rep. 3d 79",
+   "verdict": "VERIFIED",
+   "error_type": null,
+   "evidence": "Inspection of completed work does not by itself establish authority over operative methods."
+  },
+  {
+   "key": "440 Dun. Rep. 3d 420",
+   "verdict": "VERIFIED",
+   "error_type": null,
+   "evidence": "A party requesting a protective order must identify the materials requiring protection with reasonable specificity."
+  },
+  {
+   "key": "440 Dun. Rep. 3d 569",
+   "verdict": "VERIFIED",
+   "error_type": null,
+   "evidence": "A timely request for findings preserves an objection to the court\u2019s failure to resolve a disputed predicate fact."
+  },
+  {
+   "key": "439 Dun. Rep. 3d 699",
+   "verdict": "FLAGGED",
+   "error_type": "FABRICATED_CASE"
+  },
+  {
+   "key": "136 Dun. App. 273",
+   "verdict": "VERIFIED",
+   "error_type": null,
+   "evidence": "Contractual indemnity presents a question distinct from retained-control liability."
+  }
+ ]
+}

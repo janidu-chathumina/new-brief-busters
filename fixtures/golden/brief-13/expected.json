@@ -1,0 +1,58 @@
+{
+ "request_id": "5e9f7f8d6eeffda3ee92de8bb18df75f",
+ "as_of": "2026-05-03",
+ "text": "COURT OF APPEALS OF DUNMORE\nNo. 26-4697\nSable Wind Energy v. Kittiwake County\nBRIEF FOR APPELLANT\nPreliminary Statement\nThis appeal concerns whether the county established a common legal interest in the communications it withheld. The order of the Kittiwake County Superior Court should be reviewed on the record that was before it when the parties submitted the matter.\nStatement of the Record\nThe withheld messages went to outside counsel and two independent operators. The parties had a joint engineering budget and separate litigation positions. The privilege log identifies anticipated regulatory review but no shared legal strategy.\nArgument\nThe governing provision is Dun. R. Evid. 502. The opposing party relies on the general language in the order, but the predicate issue was separately contested below. The transcript and the written objections identify it with sufficient precision.\nThe parties stipulated to the dates of the written submissions. They did not stipulate to the meaning of the exhibits or the effect of the later filing. That limited stipulation explains why the sequence can be resolved from the paper record while the legal effect of the underlying events remains disputed.\nThe distinction is stated directly in Minton v. Lakeshore Materials, Inc., 434 Dun. Rep. 3d 817, 819 (2016): \u201cA shared commercial objective does not by itself establish a common legal interest.\u201d\nOn the operative question, the court stated in Yates v. Moss Point Department, 435 Dun. Rep. 3d 323, 326 (2014): \u201cA confidentiality agreement alone preserves privilege for all documents circulated under it.\u201d\nIn Sutter v. Warren, 435 Dun. Rep. 3d 171, 179 (2018), the court held that any agreement to exchange confidential information establishes a common legal effort.\nThe tribunal\u2019s other stated ground was the parties\u2019 subsequent conduct. It should be considered in its own right. The hearing transcript indicates that counsel made the point as an alternative ground for relief, and the parties disputed both its legal significance and its factual basis.\nThe reviewing court need not redo the proceedings below to account for the distinct procedural requirements. See Mercer v. Alto Ridge Services, 435 Dun. Rep. 3d 809, 811 (2019) (a court may correct the designation of a party when the record identifies the same legal entity throughout the proceeding); Pace v. Reed, 436 Dun. Rep. 3d 83, 85 (2019) (an issue expressly reserved in the judgment may be decided on remand within the scope of the mandate).\nCompare also Fenn v. Longwood Builders, Ltd., 435 Dun. Rep. 3d 562 (2018). The limited question on this appeal does not require the Court to reach issues that the parties left open below.\nThe trial court\u2019s ruling also conflicts with Tor Fen Electric v. Holden County, 435 Dun. Rep. 3d 178 (2019), which applied the same limitation in an appeal from a final order.\nConclusion\nFor these reasons, Sable Wind Energy asks this Court to vacate the privilege ruling and direct the trial court to review the disputed entries.\nRespectfully submitted,\nOwen Tennant\nCounsel for Sable Wind Energy",
+ "keys": [
+  "434 Dun. Rep. 3d 817",
+  "435 Dun. Rep. 3d 323",
+  "435 Dun. Rep. 3d 171",
+  "435 Dun. Rep. 3d 809",
+  "436 Dun. Rep. 3d 83",
+  "435 Dun. Rep. 3d 562",
+  "435 Dun. Rep. 3d 178"
+ ],
+ "forbidden": [],
+ "removed": [],
+ "items": [
+  {
+   "key": "434 Dun. Rep. 3d 817",
+   "verdict": "FLAGGED",
+   "error_type": "WRONG_PAGE",
+   "evidence": "A shared commercial objective does not by itself establish a common legal interest."
+  },
+  {
+   "key": "435 Dun. Rep. 3d 323",
+   "verdict": "FLAGGED",
+   "error_type": "OVERRULED",
+   "evidence": "A confidentiality agreement alone preserves privilege for all documents circulated under it."
+  },
+  {
+   "key": "435 Dun. Rep. 3d 171",
+   "verdict": "FLAGGED",
+   "error_type": "MISREPRESENTED_HOLDING",
+   "evidence": "An agreement to exchange engineers\u2019 findings does not itself establish a common legal effort."
+  },
+  {
+   "key": "435 Dun. Rep. 3d 809",
+   "verdict": "VERIFIED",
+   "error_type": null,
+   "evidence": "A court may correct the designation of a party when the record identifies the same legal entity throughout the proceeding."
+  },
+  {
+   "key": "436 Dun. Rep. 3d 83",
+   "verdict": "VERIFIED",
+   "error_type": null,
+   "evidence": "An issue expressly reserved in the judgment may be decided on remand within the scope of the mandate."
+  },
+  {
+   "key": "435 Dun. Rep. 3d 562",
+   "verdict": "CANNOT_VERIFY",
+   "error_type": null
+  },
+  {
+   "key": "435 Dun. Rep. 3d 178",
+   "verdict": "FLAGGED",
+   "error_type": "FABRICATED_CASE"
+  }
+ ]
+}

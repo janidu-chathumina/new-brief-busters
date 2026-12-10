@@ -1,0 +1,58 @@
+{
+ "request_id": "7bc5932713611e8650388e3919b9c34a",
+ "as_of": "2024-02-21",
+ "text": "COURT OF APPEALS OF DUNMORE\nNo. 24-3024\nLinden Parcel Services v. Pell Distribution, Inc.\nBRIEF FOR APPELLANT\nPreliminary Statement\nThis appeal concerns whether a defendant can recover expert fees after a voluntary dismissal. The order of the Eldon County Superior Court should be reviewed on the record that was before it when the parties submitted the matter.\nStatement of the Record\nThe claimant withdrew its complaint before any witness appeared. The defense listed hourly payments for consulting experts as ordinary taxable costs. The notice of withdrawal reserved one claim for later filing in a different venue.\nArgument\nThe governing provision is Dun. R. Civ. P. 54(d). The opposing party relies on the general language in the order, but the predicate issue was separately contested below. The transcript and the written objections identify it with sufficient precision.\nThe parties stipulated to the dates of the written submissions. They did not stipulate to the meaning of the exhibits or the effect of the later filing. That limited stipulation explains why the sequence can be resolved from the paper record while the legal effect of the underlying events remains disputed.\nConsider the rule in Webb v. Coastal Trust Co., 402 Dun. Rep. 3d 837, 838 (2017): \u201cTaxable costs are limited to the categories the rule or an applicable statute identifies.\u201d\nIn Crane v. Lowry, 403 Dun. Rep. 3d 183, 189 (2019), the court held that any expense that could shorten a later trial is an immediately taxable cost.\nCompare also Neal v. Rainier Group, 403 Dun. Rep. 3d 580 (2019). The limited question on this appeal does not require the Court to reach issues that the parties left open below.\nThe reviewing court need not redo the proceedings below to account for the distinct procedural requirements. See Vega v. Sandpiper Realty Co., 403 Dun. Rep. 3d 804, 807 (2020) (a certificate signed by a clerk establishes entry but supplies no inference about the merits of the underlying motion); Ainsworth v. Hewitt, 404 Dun. Rep. 3d 88, 93 (2020) (a preserved legal objection may be decided on appeal when its resolution requires no additional fact finding).\nThe trial court\u2019s ruling also conflicts with Huxley v. Narrowline, 403 Dun. Rep. 3d 190 (2019), which applied the same limitation in an appeal from a final order.\nThe scope of the requested relief is consistent with Roark v. Longwood Builders, Ltd., 99 Dun. App. 652 (2020). The clerk must give the opposing party an opportunity to object to each disputed cost item.\nThe distinction also appears in Dun. R. App. P. 14(c) and Dana Orr, The Scope of Appellate Relief, 38 Dun. L. Rev. 271, 284 (2020).\nConclusion\nFor these reasons, Linden Parcel Services asks this Court to strike the expert-fee award and remand for an itemized taxation of allowable costs.\nRespectfully submitted,\nNina Lyle\nCounsel for Linden Parcel Services",
+ "keys": [
+  "402 Dun. Rep. 3d 837",
+  "403 Dun. Rep. 3d 183",
+  "403 Dun. Rep. 3d 580",
+  "403 Dun. Rep. 3d 804",
+  "404 Dun. Rep. 3d 88",
+  "403 Dun. Rep. 3d 190",
+  "99 Dun. App. 652"
+ ],
+ "forbidden": [],
+ "removed": [],
+ "items": [
+  {
+   "key": "402 Dun. Rep. 3d 837",
+   "verdict": "FLAGGED",
+   "error_type": "WRONG_PAGE",
+   "evidence": "Taxable costs are limited to the categories the rule or an applicable statute identifies."
+  },
+  {
+   "key": "403 Dun. Rep. 3d 183",
+   "verdict": "FLAGGED",
+   "error_type": "MISREPRESENTED_HOLDING",
+   "evidence": "A reservation of a claim does not convert a consultation fee into a trial cost."
+  },
+  {
+   "key": "403 Dun. Rep. 3d 580",
+   "verdict": "CANNOT_VERIFY",
+   "error_type": null
+  },
+  {
+   "key": "403 Dun. Rep. 3d 804",
+   "verdict": "VERIFIED",
+   "error_type": null,
+   "evidence": "A certificate signed by a clerk establishes entry but supplies no inference about the merits of the underlying motion."
+  },
+  {
+   "key": "404 Dun. Rep. 3d 88",
+   "verdict": "VERIFIED",
+   "error_type": null,
+   "evidence": "A preserved legal objection may be decided on appeal when its resolution requires no additional fact finding."
+  },
+  {
+   "key": "403 Dun. Rep. 3d 190",
+   "verdict": "FLAGGED",
+   "error_type": "FABRICATED_CASE"
+  },
+  {
+   "key": "99 Dun. App. 652",
+   "verdict": "VERIFIED",
+   "error_type": null,
+   "evidence": "The clerk must give the opposing party an opportunity to object to each disputed cost item."
+  }
+ ]
+}

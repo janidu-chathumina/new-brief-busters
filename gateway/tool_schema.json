@@ -1,0 +1,54 @@
+[
+  {
+    "name": "lookup_citations",
+    "description": "Look up court-ruling citations (volume reporter first-page, e.g. '412 Dun. Rep. 3d 218') in the event case database. Returns for each citation whether the ruling exists, its case_id, case name, all its citations, court, date filed, text status and page range.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "citations": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Citations as printed in the brief"
+        }
+      },
+      "required": [
+        "citations"
+      ]
+    }
+  },
+  {
+    "name": "check_citation",
+    "description": "Check one court-ruling citation against the event case database as the law stood on a date. Optionally checks a quote, the case name and a pin page. Returns verdict (VERIFIED, FLAGGED or CANNOT_VERIFY), error_type, confidence, verbatim evidence from the ruling, the individual checks and the case details. Code checks only, no AI.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "citation": {
+          "type": "string",
+          "description": "Volume reporter first-page, e.g. '412 Dun. Rep. 3d 218'"
+        },
+        "as_of": {
+          "type": "string",
+          "description": "Date YYYY-MM-DD the citation is judged against"
+        },
+        "quote": {
+          "type": "string",
+          "description": "Words the brief quotes from the ruling (optional)"
+        },
+        "case_name": {
+          "type": "string",
+          "description": "Case name as the brief prints it (optional)"
+        },
+        "pin_page": {
+          "type": "integer",
+          "description": "Pin page cited (optional, 0 = none)"
+        }
+      },
+      "required": [
+        "citation",
+        "as_of"
+      ]
+    }
+  }
+]

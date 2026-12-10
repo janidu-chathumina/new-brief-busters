@@ -1,0 +1,583 @@
+{
+ "overrules": [
+  {
+   "overruled": "syn-013",
+   "by": "syn-012",
+   "by_date": "2017-04-25",
+   "other_grounds": false
+  },
+  {
+   "overruled": "syn-073",
+   "by": "syn-070",
+   "by_date": "2017-04-21",
+   "other_grounds": false
+  },
+  {
+   "overruled": "syn-018",
+   "by": "syn-011",
+   "by_date": "2016-10-07",
+   "other_grounds": false
+  },
+  {
+   "overruled": "syn-062",
+   "by": "syn-035",
+   "by_date": "2019-05-25",
+   "other_grounds": false
+  },
+  {
+   "overruled": "syn-038",
+   "by": "syn-036",
+   "by_date": "2010-09-23",
+   "other_grounds": false
+  },
+  {
+   "overruled": "syn-063",
+   "by": "syn-007",
+   "by_date": "2018-12-19",
+   "other_grounds": false
+  },
+  {
+   "overruled": "syn-026",
+   "by": "syn-016",
+   "by_date": "2009-03-06",
+   "other_grounds": false
+  },
+  {
+   "overruled": "syn-032",
+   "by": "syn-030",
+   "by_date": "2020-03-17",
+   "other_grounds": false
+  },
+  {
+   "overruled": "syn-009",
+   "by": "syn-051",
+   "by_date": "2015-07-10",
+   "other_grounds": false
+  },
+  {
+   "overruled": "syn-067",
+   "by": "syn-044",
+   "by_date": "2020-05-27",
+   "other_grounds": false
+  }
+ ],
+ "other_grounds": [
+  {
+   "overruled": "syn-075",
+   "by": "syn-054",
+   "by_date": "2024-01-14",
+   "other_grounds": true
+  },
+  {
+   "overruled": "syn-078",
+   "by": "syn-010",
+   "by_date": "2018-05-10",
+   "other_grounds": true
+  },
+  {
+   "overruled": "syn-052",
+   "by": "syn-048",
+   "by_date": "2012-10-28",
+   "other_grounds": true
+  }
+ ],
+ "unavailable": [
+  "syn-079",
+  "syn-066",
+  "syn-074",
+  "syn-017",
+  "syn-058",
+  "syn-024",
+  "syn-031",
+  "syn-071"
+ ],
+ "dissents": [
+  "syn-006",
+  "syn-015",
+  "syn-019",
+  "syn-020",
+  "syn-022",
+  "syn-027",
+  "syn-028",
+  "syn-033",
+  "syn-047",
+  "syn-049",
+  "syn-053",
+  "syn-055",
+  "syn-057",
+  "syn-061",
+  "syn-063",
+  "syn-064",
+  "syn-067",
+  "syn-073",
+  "syn-075",
+  "syn-078",
+  "syn-080"
+ ],
+ "topics": {
+  "syn-001": 1,
+  "syn-002": 0,
+  "syn-003": 2,
+  "syn-004": 5,
+  "syn-005": 7,
+  "syn-006": 5,
+  "syn-007": 7,
+  "syn-008": 0,
+  "syn-009": 5,
+  "syn-010": 10,
+  "syn-011": 0,
+  "syn-012": 9,
+  "syn-013": 9,
+  "syn-014": 8,
+  "syn-015": 1,
+  "syn-016": 2,
+  "syn-017": 7,
+  "syn-018": 0,
+  "syn-019": 1,
+  "syn-020": 8,
+  "syn-021": 3,
+  "syn-022": 4,
+  "syn-023": 1,
+  "syn-024": 10,
+  "syn-025": 7,
+  "syn-026": 2,
+  "syn-027": 10,
+  "syn-028": 6,
+  "syn-029": 9,
+  "syn-030": 8,
+  "syn-031": 0,
+  "syn-032": 8,
+  "syn-033": 7,
+  "syn-034": 11,
+  "syn-035": 1,
+  "syn-036": 6,
+  "syn-037": 11,
+  "syn-038": 6,
+  "syn-039": 8,
+  "syn-040": 4,
+  "syn-041": 2,
+  "syn-042": 1,
+  "syn-043": 0,
+  "syn-044": 6,
+  "syn-045": 3,
+  "syn-046": 7,
+  "syn-047": 8,
+  "syn-048": 9,
+  "syn-049": 9,
+  "syn-050": 5,
+  "syn-051": 5,
+  "syn-052": 9,
+  "syn-053": 2,
+  "syn-054": 0,
+  "syn-055": 10,
+  "syn-056": 11,
+  "syn-057": 3,
+  "syn-058": 0,
+  "syn-059": 9,
+  "syn-060": 7,
+  "syn-061": 4,
+  "syn-062": 1,
+  "syn-063": 7,
+  "syn-064": 3,
+  "syn-065": 5,
+  "syn-066": 4,
+  "syn-067": 6,
+  "syn-068": 7,
+  "syn-069": 2,
+  "syn-070": 4,
+  "syn-071": 5,
+  "syn-072": 5,
+  "syn-073": 4,
+  "syn-074": 3,
+  "syn-075": 0,
+  "syn-076": 1,
+  "syn-077": 1,
+  "syn-078": 10,
+  "syn-079": 0,
+  "syn-080": 4
+ },
+ "topic_text": [
+  {
+   "topic": "economic duress",
+   "holding": "a contract signed under economic duress is voidable at the option of the coerced party, not void from the outset",
+   "opposite": "a contract signed under economic duress is void from the outset"
+  },
+  {
+   "topic": "waiver by accepting rent",
+   "holding": "a landlord who accepts rent with knowledge of a breach waives the right to terminate the lease for that breach",
+   "opposite": "a landlord who accepts rent with knowledge of a breach does not waive the right to terminate the lease"
+  },
+  {
+   "topic": "oral modification",
+   "holding": "an oral modification of a written contract is unenforceable unless supported by new consideration",
+   "opposite": "an oral modification of a written contract is enforceable when the other party has relied on it"
+  },
+  {
+   "topic": "preliminary injunctions",
+   "holding": "a party seeking a preliminary injunction must show both a likelihood of success on the merits and irreparable harm",
+   "opposite": "a party seeking a preliminary injunction may obtain relief on a strong showing of irreparable harm alone"
+  },
+  {
+   "topic": "notice of default",
+   "holding": "a written notice of default must be delivered before a landlord may file for possession",
+   "opposite": "a landlord may file for possession without first delivering a written notice of default"
+  },
+  {
+   "topic": "warranty limitations",
+   "holding": "the limitations period for a breach of warranty claim begins when the defect is discovered",
+   "opposite": "the limitations period for a breach of warranty claim begins at delivery, not at discovery"
+  },
+  {
+   "topic": "employer liability",
+   "holding": "an employer is liable for the negligence of an employee acting within the scope of employment",
+   "opposite": "an employer is not liable for the negligence of an employee unless the employer authorised the conduct"
+  },
+  {
+   "topic": "arbitration clauses",
+   "holding": "a court shall enforce an arbitration clause unless the party resisting it proves fraud in the clause itself",
+   "opposite": "a court may decline to enforce an arbitration clause whenever enforcement would be unfair"
+  },
+  {
+   "topic": "business records",
+   "holding": "a business record is admissible only if a qualified witness lays the foundation for it",
+   "opposite": "a business record is admissible without a foundation witness when its reliability is apparent"
+  },
+  {
+   "topic": "zoning variances",
+   "holding": "a zoning variance must be denied unless the owner shows a hardship unique to the property",
+   "opposite": "a zoning variance may be granted for a hardship shared by neighbouring properties"
+  },
+  {
+   "topic": "punitive damages",
+   "holding": "punitive damages are not recoverable in an action for breach of contract",
+   "opposite": "punitive damages are recoverable in an action for breach of contract where the breach is wilful"
+  },
+  {
+   "topic": "phone searches",
+   "holding": "a warrant is required before the police may search the contents of a mobile phone",
+   "opposite": "no warrant is required to search a mobile phone seized during a lawful arrest"
+  }
+ ],
+ "pages": {
+  "syn-001": {
+   "first": 667,
+   "last": 672
+  },
+  "syn-002": {
+   "first": 61,
+   "last": 64
+  },
+  "syn-003": {
+   "first": 297,
+   "last": 302
+  },
+  "syn-004": {
+   "first": 382,
+   "last": 385
+  },
+  "syn-005": {
+   "first": 307,
+   "last": 311
+  },
+  "syn-006": {
+   "first": 624,
+   "last": 629
+  },
+  "syn-007": {
+   "first": 41,
+   "last": 47
+  },
+  "syn-008": {
+   "first": 96,
+   "last": 101
+  },
+  "syn-009": {
+   "first": 592,
+   "last": 599
+  },
+  "syn-010": {
+   "first": 173,
+   "last": 176
+  },
+  "syn-011": {
+   "first": 83,
+   "last": 85
+  },
+  "syn-012": {
+   "first": 700,
+   "last": 706
+  },
+  "syn-013": {
+   "first": 548,
+   "last": 552
+  },
+  "syn-014": {
+   "first": 468,
+   "last": 473
+  },
+  "syn-015": {
+   "first": 107,
+   "last": 109
+  },
+  "syn-016": {
+   "first": 1,
+   "last": 4
+  },
+  "syn-017": {
+   "first": 259,
+   "last": 264
+  },
+  "syn-018": {
+   "first": 148,
+   "last": 155
+  },
+  "syn-019": {
+   "first": 151,
+   "last": 153
+  },
+  "syn-020": {
+   "first": 376,
+   "last": 381
+  },
+  "syn-021": {
+   "first": 229,
+   "last": 236
+  },
+  "syn-022": {
+   "first": 205,
+   "last": 211
+  },
+  "syn-023": {
+   "first": 458,
+   "last": 463
+  },
+  "syn-024": {
+   "first": 202,
+   "last": 206
+  },
+  "syn-025": {
+   "first": 855,
+   "last": 857
+  },
+  "syn-026": {
+   "first": 89,
+   "last": 91
+  },
+  "syn-027": {
+   "first": 155,
+   "last": 160
+  },
+  "syn-028": {
+   "first": 562,
+   "last": 568
+  },
+  "syn-029": {
+   "first": 29,
+   "last": 35
+  },
+  "syn-030": {
+   "first": 855,
+   "last": 860
+  },
+  "syn-031": {
+   "first": 545,
+   "last": 547
+  },
+  "syn-032": {
+   "first": 145,
+   "last": 151
+  },
+  "syn-033": {
+   "first": 796,
+   "last": 798
+  },
+  "syn-034": {
+   "first": 454,
+   "last": 458
+  },
+  "syn-035": {
+   "first": 520,
+   "last": 525
+  },
+  "syn-036": {
+   "first": 453,
+   "last": 459
+  },
+  "syn-037": {
+   "first": 147,
+   "last": 150
+  },
+  "syn-038": {
+   "first": 167,
+   "last": 172
+  },
+  "syn-039": {
+   "first": 327,
+   "last": 334
+  },
+  "syn-040": {
+   "first": 116,
+   "last": 120
+  },
+  "syn-041": {
+   "first": 774,
+   "last": 781
+  },
+  "syn-042": {
+   "first": 507,
+   "last": 511
+  },
+  "syn-043": {
+   "first": 821,
+   "last": 825
+  },
+  "syn-044": {
+   "first": 949,
+   "last": 956
+  },
+  "syn-045": {
+   "first": 186,
+   "last": 193
+  },
+  "syn-046": {
+   "first": 278,
+   "last": 285
+  },
+  "syn-047": {
+   "first": 675,
+   "last": 677
+  },
+  "syn-048": {
+   "first": 351,
+   "last": 355
+  },
+  "syn-049": {
+   "first": 442,
+   "last": 446
+  },
+  "syn-050": {
+   "first": 471,
+   "last": 475
+  },
+  "syn-051": {
+   "first": 86,
+   "last": 92
+  },
+  "syn-052": {
+   "first": 601,
+   "last": 607
+  },
+  "syn-053": {
+   "first": 783,
+   "last": 790
+  },
+  "syn-054": {
+   "first": 643,
+   "last": 650
+  },
+  "syn-055": {
+   "first": 88,
+   "last": 91
+  },
+  "syn-056": {
+   "first": 502,
+   "last": 505
+  },
+  "syn-057": {
+   "first": 77,
+   "last": 80
+  },
+  "syn-058": {
+   "first": 866,
+   "last": 872
+  },
+  "syn-059": {
+   "first": 80,
+   "last": 87
+  },
+  "syn-060": {
+   "first": 498,
+   "last": 504
+  },
+  "syn-061": {
+   "first": 320,
+   "last": 325
+  },
+  "syn-062": {
+   "first": 596,
+   "last": 599
+  },
+  "syn-063": {
+   "first": 920,
+   "last": 923
+  },
+  "syn-064": {
+   "first": 427,
+   "last": 434
+  },
+  "syn-065": {
+   "first": 260,
+   "last": 267
+  },
+  "syn-066": {
+   "first": 288,
+   "last": 290
+  },
+  "syn-067": {
+   "first": 792,
+   "last": 796
+  },
+  "syn-068": {
+   "first": 209,
+   "last": 215
+  },
+  "syn-069": {
+   "first": 891,
+   "last": 896
+  },
+  "syn-070": {
+   "first": 289,
+   "last": 292
+  },
+  "syn-071": {
+   "first": 659,
+   "last": 661
+  },
+  "syn-072": {
+   "first": 143,
+   "last": 146
+  },
+  "syn-073": {
+   "first": 909,
+   "last": 916
+  },
+  "syn-074": {
+   "first": 285,
+   "last": 290
+  },
+  "syn-075": {
+   "first": 410,
+   "last": 416
+  },
+  "syn-076": {
+   "first": 602,
+   "last": 608
+  },
+  "syn-077": {
+   "first": 965,
+   "last": 968
+  },
+  "syn-078": {
+   "first": 802,
+   "last": 807
+  },
+  "syn-079": {
+   "first": 716,
+   "last": 721
+  },
+  "syn-080": {
+   "first": 286,
+   "last": 292
+  }
+ }
+}

@@ -1,0 +1,360 @@
+"""Tests for the code checks (app/agent/brief_auditor/checks.py).
+
+checks.py decides everything code can decide exactly: is the case in the database, does the
+name match, is the quote word for word in the ruling, is it on the pin page, is it from the
+dissent, and was the case overruled on or before `as_of`. Each check adds "finding codes"
+(for example QUOTE_EXACT, PAGE_MISMATCH). `code_verdict` turns the codes into a verdict
+when there is no AI judgement.
+
+Why these tests matter (verdict rules in the playbook, section 2.5):
+- VERIFIED needs positive proof: name match, quote found, page right. A wrong VERIFIED
+  costs a full point, so every planted error below must stop VERIFIED.
+- A quote that crosses a page mark (*220) must still be found (hidden trap 11).
+- Quotes with [brackets] or ellipses are fine if the meaning is the same.
+- A flipped word (not, void/voidable) changes the meaning: MISQUOTE.
+- If a case is cited more than once, every use is checked, and any bad use stops VERIFIED.
+"""
+from brief_auditor import config
+from brief_auditor.assemble import decide
+from brief_auditor.checks import (code_verdict, codes, locate_quote, name_compare,
+                                  name_similarity, run_checks)
+from brief_auditor.citations import find_items
+from brief_auditor.datatypes import Judgement
+from conftest import doc_of
+
+
+def item(db, text):
+    """Find the citations in `text` and return the first item (the only one in most tests)."""
+    return find_items(doc_of(text), db)[0]
+
+
+def test_name_similarity():
+    """Name matching ignores a company suffix and common short forms, but not another party.
+
+    "Inc." and "Educ." vs "Education" must still match, or real cases would get a false
+    WRONG_NAME. "Tallis v. Ford" vs "Tallis v. Greenway Holdings" is a different case name.
+    """
+    assert name_similarity("Corley v. Ashdown Mills", "Corley v. Ashdown Mills, Inc.") == 1.0
+    assert name_similarity("Tallis v. Ford", "Tallis v. Greenway Holdings, LLC") == 0.0
+    assert name_similarity("Board of Educ. v. Smith", "Board of Education v. Smith") == 1.0
+
+
+def test_quote_across_page_marker(tiny_db):
+    """A quote is found word for word even when a "*220" page mark sits in the middle of it.
+
+    Hidden trap 11: page marks are ignored when matching, but the span points into the
+    ORIGINAL ruling text (with the mark), because evidence is cut from that text.
+    """
+    rec = tiny_db.by_id["a"]
+    code, span, score, _ = locate_quote(tiny_db, rec, "terminate the lease for that breach")
+    assert code == "QUOTE_EXACT" and "*220" in rec["text"][span[0]:span[1]]
+
+
+def test_quote_ellipsis_and_brackets(tiny_db):
+    """Quotes with "[A]", ". . ." or "…" still count as exact when the words match.
+
+    Briefs may use brackets and ellipses; they are accurate if the meaning is unchanged, so
+    they must not become a false MISQUOTE.
+    """
+    rec = tiny_db.by_id["a"]
+    assert locate_quote(tiny_db, rec, "[A] landlord who accepts rent . . . waives the right")[0] == "QUOTE_EXACT"
+    assert locate_quote(tiny_db, rec, "a landlord who accepts rent … waives the right")[0] == "QUOTE_EXACT"
+
+
+def test_void_vs_voidable(tiny_db):
+    """The ruling says "voidable, not void"; the brief swaps it to "void, not voidable".
+
+    The meaning is the opposite, so code must see a keyword change and flag MISQUOTE.
+    """
+    it = item(tiny_db, "As held, “A contract signed under economic duress is void, not voidable.” "
+                       "Harlow v. Benning, 412 Dun. Rep. 3d 218, 221 (Dun. 2019).")
+    f = run_checks(it, tiny_db, "2020-01-01")
+    assert "QUOTE_KEYWORD_CHANGE" in codes(f)
+    assert code_verdict(f)[:2] == ("FLAGGED", "MISQUOTE")
+
+
+def test_dropped_not(tiny_db):
+    """The brief drops "not" from the quote ("voidable, void").
+
+    A quote that drops "not" changes the meaning, so it must be caught as a keyword change.
+    """
+    it = item(tiny_db, "“A contract signed under economic duress is voidable, void.” "
+                       "Harlow v. Benning, 412 Dun. Rep. 3d 218, 221.")
+    assert "QUOTE_KEYWORD_CHANGE" in codes(run_checks(it, tiny_db, "2020-01-01"))
+
+
+def test_wrong_page(tiny_db):
+    """The quote is exact but it is on page 221, and the brief's pin says 219.
+
+    Code knows the page from the page marks, so this is FLAGGED WRONG_PAGE.
+    """
+    it = item(tiny_db, "“A contract signed under economic duress is voidable, not void.” "
+                       "Harlow v. Benning, 412 Dun. Rep. 3d 218, 219.")
+    f = run_checks(it, tiny_db, "2020-01-01")
+    assert "PAGE_MISMATCH" in codes(f) and code_verdict(f)[1] == "WRONG_PAGE"
+
+
+def test_verified(tiny_db):
+    """Right name, exact quote, right pin page (221), and as_of before the overruling.
+
+    All the positive proof is there, so code alone may say VERIFIED.
+    """
+    it = item(tiny_db, "“A contract signed under economic duress is voidable, not void.” "
+                       "Harlow v. Benning, 412 Dun. Rep. 3d 218, 221.")
+    assert code_verdict(run_checks(it, tiny_db, "2020-01-01"))[0] == "VERIFIED"
+
+
+def test_dissent_quote(tiny_db):
+    """The brief says "the court held" but the quote is from the dissent.
+
+    What only a dissent said is not the holding, so this is MISREPRESENTED_HOLDING.
+    """
+    it = item(tiny_db, "The court held that “acceptance of rent never waives a breach.” "
+                       "Harlow v. Benning, 412 Dun. Rep. 3d 218, 221.")
+    f = run_checks(it, tiny_db, "2020-01-01")
+    assert "IN_DISSENT" in codes(f) and code_verdict(f)[1] == "MISREPRESENTED_HOLDING"
+
+
+def test_overruled_depends_on_as_of(tiny_db):
+    """The same correct citation is fine on 2024-12-31 but OVERRULED on 2025-03-01.
+
+    Ruling "b" overruled it on 2025-02-14. Hidden trap 13: only an overruling on or before
+    as_of counts, and as_of changes for every brief.
+    """
+    text = ("“A contract signed under economic duress is voidable, not void.” "
+            "Harlow v. Benning, 412 Dun. Rep. 3d 218, 221.")
+    assert "OVERRULE_CANDIDATE" not in codes(run_checks(item(tiny_db, text), tiny_db, "2024-12-31"))
+    f = run_checks(item(tiny_db, text), tiny_db, "2025-03-01")
+    assert "OVERRULE_CANDIDATE" in codes(f) and code_verdict(f)[1] == "OVERRULED"
+
+
+def test_not_found_and_unavailable(tiny_db):
+    """A citation with no record is FABRICATED_CASE; a record with no text is CANNOT_VERIFY.
+
+    Both are decided by code alone, as docs/brief.md asks (the database is complete).
+    """
+    assert code_verdict(run_checks(item(tiny_db, "Pemberton v. Marsh, 358 Dun. 42, 47."), tiny_db, "2020-01-01"))[:2] == ("FLAGGED", "FABRICATED_CASE")
+    assert code_verdict(run_checks(item(tiny_db, "Ostrander v. Kell, 420 Dun. Rep. 3d 77, 81."), tiny_db, "2020-01-01"))[0] == "CANNOT_VERIFY"
+
+
+def test_wrong_name(tiny_db):
+    """The citation 96 Dun. App. 310 exists, but the brief calls it "Tallis v. Ford".
+
+    The database name is "Tallis v. Greenway Holdings, LLC", so this is WRONG_NAME even
+    though the quote and page are right.
+    """
+    it = item(tiny_db, "“A party seeking an injunction must show irreparable harm.” Tallis v. Ford, 96 Dun. App. 310, 310.")
+    f = run_checks(it, tiny_db, "2020-01-01")
+    assert "NAME_MISMATCH" in codes(f) and code_verdict(f)[1] == "WRONG_NAME"
+
+
+# ---- the same case cited more than once: every use is checked
+# GOOD is a fully correct first use. Each test below adds a second use with one planted error.
+GOOD = "“A contract signed under economic duress is voidable, not void.” Harlow v. Benning, 412 Dun. Rep. 3d 218, 221. "
+
+
+def test_second_use_wrong_page(tiny_db):
+    """The first use is right, the second use has the wrong pin page (219 instead of 221).
+
+    Both uses form one item, and the bad second use must flag the whole item as WRONG_PAGE.
+    """
+    it = item(tiny_db, GOOD + "Later: “A contract signed under economic duress is voidable, not void.” "
+                             "Harlow v. Benning, 412 Dun. Rep. 3d 218, 219.")
+    assert len(it.uses) == 2
+    f = run_checks(it, tiny_db, "2020-01-01")
+    assert {"PAGE_OK", "PAGE_MISMATCH"} <= codes(f)
+    assert code_verdict(f)[:2] == ("FLAGGED", "WRONG_PAGE")
+
+
+def test_second_use_altered_quote(tiny_db):
+    """The first use quotes exactly, the second use changes the words ("and not valid").
+
+    One altered quote is enough to stop VERIFIED for the whole item.
+    """
+    it = item(tiny_db, GOOD + "Again: “A contract signed under economic duress is voidable, and not valid.” "
+                             "Harlow v. Benning, 412 Dun. Rep. 3d 218, 221.")
+    f = run_checks(it, tiny_db, "2020-01-01")
+    assert {"QUOTE_EXACT", "QUOTE_ALTERED"} <= codes(f)
+    assert code_verdict(f)[0] != "VERIFIED"
+
+
+def test_second_use_pin_out_of_range_without_quote(tiny_db):
+    """The second use has no quote and a pin page (260) outside the ruling's pages (218-221).
+
+    A page the ruling does not have is always wrong, so this is WRONG_PAGE even with no quote.
+    """
+    it = item(tiny_db, GOOD + "See also Harlow v. Benning, 412 Dun. Rep. 3d 218, 260.")
+    f = run_checks(it, tiny_db, "2020-01-01")
+    assert "PIN_OUT_OF_RANGE" in codes(f) and code_verdict(f)[1] == "WRONG_PAGE"
+
+
+def test_second_use_wrong_name(tiny_db):
+    """The second use gives the wrong case name ("Harlow v. Ford").
+
+    If a case is cited more than once, the worst name counts, so this is WRONG_NAME.
+    """
+    it = item(tiny_db, GOOD + "See Harlow v. Ford, 412 Dun. Rep. 3d 218, 221.")
+    f = run_checks(it, tiny_db, "2020-01-01")
+    assert "NAME_MISMATCH" in codes(f) and code_verdict(f)[1] == "WRONG_NAME"
+
+
+# ---- rule M3: a brief may print the two parties in the other order
+def test_rule_M3_name_compare_same_and_reversed_order():
+    """Same order scores 1.0; swapped order is still a match but a little less sure (0.9).
+
+    Some briefs print "Benning v. Harlow" for a case the database calls "Harlow v. Benning".
+    That is the same case, so it must not score 0.0, but exact order is stronger proof.
+    """
+    assert name_compare("Harlow v. Benning", "Harlow v. Benning") == (1.0, False)
+    assert name_compare("Benning v. Harlow", "Harlow v. Benning") == (0.9, True)
+    assert name_similarity("Benning v. Harlow", "Harlow v. Benning") == 0.9
+
+
+def test_rule_M3_reversed_order_with_different_party_is_still_mismatch():
+    """Swapping the order must not hide a genuinely different party.
+
+    "Harlow v. Prescott" shares only one party with "Harlow v. Benning" in either order, so
+    it stays a mismatch (0.0); otherwise a wrong name would get through as correct.
+    """
+    assert name_compare("Harlow v. Prescott", "Harlow v. Benning") == (0.0, False)
+    assert name_compare("Prescott v. Harlow", "Harlow v. Benning") == (0.0, False)
+
+
+def test_rule_M3_reversed_order_needs_a_strong_match_not_shared_generic_words():
+    """Two different cases that share common words must not become "unsure" by reversing.
+
+    "Hesketh Mills v. Moberly Holdings" and "Rusk Holdings v. Jorvik Mills" share only the
+    generic words "Mills" and "Holdings". Read in reversed order that scored 0.5, which
+    falls in the "unsure" band, so a planted WRONG_NAME ended as CANNOT_VERIFY. The
+    reversed reading only counts when it is a clear match (>= NAME_MATCH_MIN).
+    """
+    brief = "Hesketh Mills, Co. v. Moberly Holdings, Corp."
+    db_name = "Rusk Holdings, Co. v. Jorvik Mills"
+    assert name_compare(brief, db_name) == (0.0, False)
+    assert name_similarity(brief, db_name) <= config.NAME_MISMATCH_MAX
+
+
+def test_rule_M3_reversed_order_keeps_abbreviation_handling():
+    """Short forms (Nat'l, Ass'n, et al., Inc.) still match when the parties are swapped.
+
+    Reversing must not lose the normal name clean-up, or real cases would get a false
+    WRONG_NAME just because both quirks happen together.
+    """
+    db_name = "National Bank Association, Inc. v. Smith et al."
+    assert name_compare("Smith v. Nat'l Bank Ass'n", db_name) == (0.9, True)
+    assert name_compare("Nat'l Bank Ass'n v. Smith", db_name) == (1.0, False)
+
+
+def test_rule_M3_single_party_names_unchanged():
+    """Names without " v. " behave as before: no reversal, never flagged as reversed.
+
+    There is no second party to swap, so the old score must come out unchanged.
+    """
+    assert name_compare("In re Estate of Smith", "In re Estate of Smith") == (1.0, False)
+    assert name_compare("In re Smith", "In re Jones")[1] is False
+
+
+REVERSED_BRIEF = ("“The question is whether a landlord may terminate a lease after accepting rent.” "
+                  "Benning v. Harlow, 412 Dun. Rep. 3d 218, 219.")
+
+
+def test_rule_M3_reversed_name_end_to_end(tiny_db):
+    """A correct citation with the parties swapped gives NAME_MATCH, not NAME_MISMATCH.
+
+    The finding says "reversed" so the reader sees why; the code-only verdict stays
+    VERIFIED (not a false -0.5 WRONG_NAME) and a confident judge VERIFIED is kept.
+    """
+    f = run_checks(item(tiny_db, REVERSED_BRIEF), tiny_db, "2020-01-01")
+    name = [x for x in f if x.code.startswith("NAME_")]
+    assert [x.code for x in name] == ["NAME_MATCH"] and "reversed" in name[0].detail
+    assert code_verdict(f)[0] == "VERIFIED"
+    assert decide(None, f, Judgement("VERIFIED", None, None, 0.95, ""))[0] == "VERIFIED"
+
+
+def _quill_db():
+    """A one-ruling database whose text has inner double quotes and an apostrophe."""
+    from brief_auditor.casedb import CaseDB
+    text = ("QUILL v. DANE\n*10 OPINION\n"
+            'The trial court wrote that "the sum of five dollars per day is too vague to enforce," '
+            "and we agree. The guarantor's duty is void, not voidable.\n")
+    return CaseDB([{"case_id": "q", "case_name": "Quill v. Dane", "citations": ["1 Dun. 10"],
+                    "court": "Supreme Court of Dunmore", "date_filed": "2019-01-01",
+                    "text_status": "available", "text": text}])
+
+
+def test_rule_M4_nested_single_quotes_match_exactly():
+    """A quote-in-a-quote written in single marks matches a ruling that uses double marks.
+
+    Legal style puts an inner quote in single marks inside the outer double marks. The
+    ruling's own inner quote is in double marks, so the brief is faithful. Calling it
+    QUOTE_ALTERED risks a false MISQUOTE (-0.5).
+    """
+    db = _quill_db()
+    q = "The trial court wrote that 'the sum of five dollars per day is too vague to enforce,' and we agree."
+    assert locate_quote(db, db.by_id["q"], q)[0] == "QUOTE_EXACT"
+
+
+def test_rule_M4_ordinary_apostrophe_still_exact():
+    """An ordinary apostrophe ("guarantor's") still matches word for word.
+
+    Making quote marks interchangeable must not break the common apostrophe case.
+    """
+    db = _quill_db()
+    assert locate_quote(db, db.by_id["q"], "The guarantor's duty is void, not voidable.")[0] == "QUOTE_EXACT"
+
+
+def test_rule_M4_word_change_with_single_quotes_still_altered():
+    """Single quotes do not hide a real word difference.
+
+    "ten dollars" is not in the ruling, so the quote must stay QUOTE_ALTERED (or not
+    found), never exact, even though the quote marks now match loosely.
+    """
+    db = _quill_db()
+    q = "The trial court wrote that 'the sum of ten dollars per day is too vague to enforce,' and we agree."
+    assert locate_quote(db, db.by_id["q"], q)[0] != "QUOTE_EXACT"
+
+
+def test_rule_M4_void_voidable_boundary_still_holds():
+    """The word boundary still stops "void" matching inside "voidable".
+
+    Loose quote marks must not weaken the meaning-flip guard at the end of the quote.
+    """
+    db = _quill_db()
+    assert locate_quote(db, db.by_id["q"], "The guarantor's duty is void, not void")[0] != "QUOTE_EXACT"
+
+
+def _hint_db(later_text):
+    """Old ruling Tolliver (2001) and a later ruling (2019) with `later_text`."""
+    from brief_auditor.casedb import CaseDB
+    rec = lambda i, n, c, d, t: {"case_id": i, "case_name": n, "citations": [c], "court": "Supreme Court of Dunmore",
+                                 "date_filed": d, "text_status": "available", "text": t}
+    return CaseDB([rec("old", "Tolliver v. Marsh", "295 Dun. Rep. 3d 60", "2001-05-01", "*60 The old holding."),
+                   rec("new", "Harlow v. Benning", "412 Dun. Rep. 3d 218", "2019-03-11", later_text)])
+
+
+def test_overrule_hint_is_a_non_blocking_finding():
+    """A vague cue ("is overturned") gives OVERRULE_HINT for the judge, not an automatic OVERRULED.
+
+    The hint must not be a hard error (assemble.HARD_ERRORS) and code_verdict must ignore it,
+    like OVERRULED_OTHER_GROUNDS: a wrong FLAGGED costs 0.5, but a missed overruling costs 1,
+    so the judge is told and decides.
+    """
+    from brief_auditor.assemble import HARD_ERRORS
+    db = _hint_db("Tolliver v. Marsh is overturned.")
+    it = item(db, "Tolliver v. Marsh, 295 Dun. Rep. 3d 60 (2001).")
+    f = run_checks(it, db, "2020-01-01")
+    assert "OVERRULE_HINT" in codes(f) and "OVERRULE_CANDIDATE" not in codes(f)
+    assert "OVERRULE_HINT" not in HARD_ERRORS
+    assert code_verdict(f)[1] != "OVERRULED"
+    assert "OVERRULE_HINT" not in codes(run_checks(it, db, "2019-03-10"))
+
+
+def test_strong_edge_still_gives_overrule_candidate_and_other_grounds_keeps_its_code():
+    """Strong -> OVERRULE_CANDIDATE; "on other grounds" -> OVERRULED_OTHER_GROUNDS (also when the cue is weak)."""
+    db = _hint_db("Tolliver v. Marsh is overruled.")
+    it = item(db, "Tolliver v. Marsh, 295 Dun. Rep. 3d 60 (2001).")
+    assert "OVERRULE_CANDIDATE" in codes(run_checks(it, db, "2020-01-01"))
+    db = _hint_db("Tolliver v. Marsh is overturned on other grounds.")
+    it = item(db, "Tolliver v. Marsh, 295 Dun. Rep. 3d 60 (2001).")
+    c = codes(run_checks(it, db, "2020-01-01"))
+    assert "OVERRULED_OTHER_GROUNDS" in c and "OVERRULE_HINT" not in c
