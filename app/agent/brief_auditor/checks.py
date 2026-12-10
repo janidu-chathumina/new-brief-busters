@@ -42,8 +42,8 @@ from __future__ import annotations
 import difflib
 import re
 
-from . import config
-from .casedb import CaseDB
+from . import config, overruling
+from .casedb import CaseDB, norm_reporter, parse_cite
 from .citations import primary_use
 from .datatypes import CitationItem, CitationUse, Finding
 from .textnorm import norm_loose, sentence_spans
@@ -59,6 +59,7 @@ def _name_tokens(party: str) -> set[str]:
     Why: briefs abbreviate names in standard ways; without this "Nat'l Bank" and
     "National Bank" would look different and cause a false WRONG_NAME.
     """
+    party = config.NAME_PARTY_ALIASES.get(party.strip().replace(".", ""), party)
     toks = []
     # Words of letters, digits and ' & . (so "ass'n", "l.l.c" and "&" stay whole).
     # A curly apostrophe is read as a straight one, so "Dep’t" is one word ("dep't").
@@ -163,6 +164,11 @@ def name_compare(brief_name: str, db_name: str) -> tuple[float, bool]:
         "Zigler", one letter apart in a 6-letter name).
         """
         a, b = _name_tokens(_expand_initials(x, y)), _name_tokens(_expand_initials(y, x))
+        # Generic entity words ("County", "Water", "Pump") are dropped when both parties keep
+        # a distinctive word: "Arden County ..." and "Ostrander County ..." are different.
+        da, db_ = a - config.NAME_GENERIC_WORDS, b - config.NAME_GENERIC_WORDS
+        if da and db_:
+            a, b = da, db_
         if not a or not b:
             return 0.0 if (a or b) else 1.0
         small, big = (a, b) if len(a) <= len(b) else (b, a)
@@ -197,7 +203,19 @@ def name_similarity(brief_name: str, db_name: str) -> float:
 _COMMON = {"the", "a", "an", "of", "to", "and", "or", "in", "on", "for", "is", "that", "by", "be",
            "it", "as", "at", "with", "this", "its", "was", "are", "from"}
 # An ellipsis with the spaces around it: "...", ". . ." or the single character "…".
-_ELLIPSIS = re.compile(r"\s*(?:\.\s?\.\s?\.|…)\s*")
+_ELLIPSIS_MARK = r"(?:\.(?:\s*\.){2}|…)"
+_ELLIPSIS = re.compile(rf"\s*{_ELLIPSIS_MARK}\s*")
+_TRAILING_ELLIPSIS = re.compile(rf"{_ELLIPSIS_MARK}(?:\s*\.)?$")
+
+
+def _normalized_quote(quote: str) -> str:
+    q = norm_loose(quote).strip(" ,;:")
+    q = _TRAILING_ELLIPSIS.sub("…", q)
+    if leading := _ELLIPSIS.match(q):
+        q = "… " + q[leading.end():]
+    return q.strip(" .,;:")
+
+
 # A bracketed change of up to 40 characters: "[t]he", "[the court]", "[emphasis added]".
 _BRACKET = re.compile(r"\[[^\]]{0,40}\]")
 
@@ -215,12 +233,14 @@ def _quote_regex(quote: str) -> tuple[re.Pattern | None, bool]:
     Whether the left-out words change the meaning is for the judge (QUOTE_ELLIPSIS).
     """
     # Same clean-up as the ruling text (case, quotes, dashes, spaces, page markers).
-    q = norm_loose(quote).strip(" .,;:")
+    q = _normalized_quote(quote)
     if len(q) < 6:
         return None, False
     has_ellipsis = bool(_ELLIPSIS.search(q))
     # The pieces of the quote between ellipses.
     frags = [f.strip(" ,;") for f in _ELLIPSIS.split(q) if f.strip(" ,;")]
+    if not frags:
+        return None, has_ellipsis
     parts = []
     for f in frags:
         pieces = _BRACKET.split(f)
@@ -233,7 +253,8 @@ def _quote_regex(quote: str) -> tuple[re.Pattern | None, bool]:
     # word boundaries: "void" must not match inside "voidable"
     # Fragments are joined by up to 600 characters of any text (what the ellipsis left
     # out). re.S lets "." match newlines too.
-    return re.compile(r"(?<![a-z0-9])" + r".{0,600}?".join(parts) + r"(?![a-z0-9])", re.S), has_ellipsis
+    pattern = parts[0] + "".join(rf"(?P<gap_{i}>.{{0,600}}?){part}" for i, part in enumerate(parts[1:]))
+    return re.compile(r"(?<![a-z0-9])" + pattern + r"(?![a-z0-9])", re.S), has_ellipsis
 
 
 def _map_span(idx: list[int], s: int, e: int) -> tuple[int, int]:
@@ -270,7 +291,8 @@ def _canon(word: str) -> str:
     return w
 
 
-def locate_quote(db: CaseDB, rec: dict, quote: str, pins: list[int] | None = None):
+def locate_quote(db: CaseDB, rec: dict, quote: str, pins: list[int] | None = None, *,
+                 reporter: str | None = None, omissions: list[tuple[int, int]] | None = None):
     """Find the brief's quote in the ruling.
 
     Returns (code, span, score, detail), or None if the quote is too short to check.
@@ -291,9 +313,10 @@ def locate_quote(db: CaseDB, rec: dict, quote: str, pins: list[int] | None = Non
     m = ms[0] if ms else None
     picked = False
     if len(ms) > 1 and pins:
+        marker = parse_cite(db.marker_cite(rec))
+        spans = db.pin_spans(rec, reporter or (marker[1] if marker else ""), pins)
         for cand in ms:
-            # Either end of the match on a pin page is enough (quote across a page break).
-            if db.page_of(rec, idx[cand.start()]) in pins or db.page_of(rec, idx[cand.end() - 1]) in pins:
+            if any(a <= idx[cand.end() - 1] and idx[cand.start()] < b for a, b in spans):
                 m, picked = cand, True
                 break
     if len(ms) > 1 and not picked:
@@ -304,11 +327,23 @@ def locate_quote(db: CaseDB, rec: dict, quote: str, pins: list[int] | None = Non
     if m:
         detail = ""
         if has_ellipsis:
-            detail = _omitted(norm, m, quote)
-            # A quote that starts or ends with an ellipsis cuts its sentence short. The
-            # cut-off words can flip the meaning ("existed …" drops "long enough that ..."),
-            # so the judge gets them too.
-            detail = " | ".join(x for x in (_cut_at_ends(norm, m, quote), detail) if x)[:300]
+            q = _normalized_quote(quote)
+            sentences = db.sentences(rec)
+            first, last = m.start(), m.end()
+            source_start, _ = sentences.at(idx[first])
+            _, source_end = sentences.at(idx[last - 1])
+            cuts = [(i, j) for i, j in (m.span(k) for k in m.groupdict()) if j > i]
+            source_cuts = [(idx[i], idx[j - 1] + 1) for i, j in cuts]
+            if q.startswith("…") and source_start < idx[first]:
+                source_cuts.insert(0, (source_start, idx[first]))
+            if q.endswith("…") and idx[last - 1] + 1 < source_end:
+                source_cuts.append((idx[last - 1] + 1, source_end))
+            if omissions is not None:
+                omissions.extend((a, b) for a, b in source_cuts
+                                 if re.search(r"\w", rec["text"][a:b]))
+            # Keep the existing diagnostic's wording for clients of the code-only check.
+            middle = " | ".join(norm[a:b].strip() for a, b in cuts)
+            detail = " | ".join(x for x in (_cut_at_ends(norm, m, quote), middle) if x)[:300]
         return "QUOTE_EXACT", _map_span(idx, m.start(), m.end()), 1.0, detail
     # fuzzy: best window over sentence-sized chunks
     # No exact match: slide a window of about the quote's length over the ruling's words
@@ -390,42 +425,20 @@ def locate_quote(db: CaseDB, rec: dict, quote: str, pins: list[int] | None = Non
     return "QUOTE_ALTERED", _map_span(idx, s, e), round(score, 2), _word_diff(qw, found)
 
 
-def _omitted(norm: str, m: re.Match, quote: str) -> str:
-    """Return the words an ellipsis left out of an exact quote.
-
-    Takes the normalised ruling text, the exact match and the brief's quote. Returns
-    the left-out text, pieces joined by " | ", at most 300 characters.
-    Why: "..." is allowed only if the meaning stays the same (e.g. dropping "not" or
-    "unless ..." changes it). Code cannot judge meaning, so the judge gets these words.
-    """
-    frags = [f for f in _ELLIPSIS.split(norm_loose(quote)) if f.strip()]
-    span = norm[m.start():m.end()]
-    out, pos = [], 0
-    for f in frags:
-        # Find each fragment in the matched span by its first 20 characters; the text
-        # between the end of one fragment and the start of the next was left out.
-        k = span.find(f.strip(" ,;")[:20], pos)
-        if k > pos and pos:
-            out.append(span[pos:k].strip())
-        if k >= 0:
-            pos = k + len(f.strip(" ,;"))
-    return " | ".join(o for o in out if o)[:300]
-
-
 def _cut_at_ends(norm: str, m: re.Match, quote: str) -> str:
     """The words of the ruling's sentence cut off by an ellipsis at the start or end of a quote.
 
     Returns "start cut: ... | end cut: ..." (each at most 150 characters), or "" when the
     quote has no ellipsis at its ends or the cut leaves out nothing.
     """
-    q = norm_loose(quote).strip(" ,;:\"'")
+    q = _normalized_quote(quote)
     out = []
-    if re.match(r"(?:\.\s?\.\s?\.|…)", q):
+    if q.startswith("…"):
         k = max(norm.rfind(c, 0, m.start()) for c in ".;!?")
         cut = norm[k + 1:m.start()].strip()
         if cut:
             out.append(f"start cut: {cut[-150:]}")
-    if re.search(r"(?:\.\s?\.\s?\.|…)[.\s]*$", q):
+    if q.endswith("…"):
         ends = [norm.find(c, m.end()) for c in ".;!?"]
         e = min((x for x in ends if x >= 0), default=len(norm))
         cut = norm[m.end():e].strip()
@@ -441,7 +454,9 @@ def _cut_at_ends(norm: str, m: re.Match, quote: str) -> str:
 # just skips a citation or an aside.
 _LIMIT_END_RE = re.compile(r"\b(unless|except|only|not|never|no|if|until|provided|enough|without|absent|"
                            r"within|before|after|when|whenever|so long|as long|but|however|subject to)\b", re.I)
-_LIMIT_MID_RE = re.compile(r"\b(not|never|no|unless|except|only|without)\b", re.I)
+# Inside a quote, dropped negations or a dropped contrast clause ("..., while the insured
+# bears the burden of proving ...") change the rule the remaining words state.
+_LIMIT_MID_RE = re.compile(r"\b(not|never|no|unless|except|only|without|while|whereas|although|though|but)\b", re.I)
 
 
 def drops_qualifier(detail: str) -> str | None:
@@ -579,31 +594,36 @@ def run_checks(item: CitationItem, db: CaseDB, as_of: str) -> list[Finding]:
         out.append(Finding(code, f"brief: '{worst}' / database: '{db_name}'{note}", score=sc))
 
     # quote(s)
-    quoted = [u for u in item.uses if u.quote]
     # Span of the quote used for the page check (the first found, replaced by an exact one).
     qspan = None
-    for u in quoted:
-        # Pins only help pick the occurrence when they use the page-marker reporter.
-        pins = u.pins if db.is_primary_reporter(rec, u.reporter) and db.pages_known(rec) else None
-        res = locate_quote(db, rec, u.quote, pins)
+    for use_index, u in enumerate(item.uses, 1):
+        if not u.quote:
+            continue
+        omissions = []
+        res = locate_quote(db, rec, u.quote, u.pins, reporter=u.reporter, omissions=omissions)
         if not res:
             continue  # quote too short to check
         code, span, score, detail = res
-        out.append(Finding(code, detail, span=span, score=score))
+        out.append(Finding(code, detail, span=span, score=score, use_index=use_index))
         if span:
             seg = text[span[0]:span[1]]
             kc = keyword_change(u.quote, seg)
             # An exact quote cannot have a changed key word, so only non-exact ones count.
             if kc and code != "QUOTE_EXACT":
                 out.append(Finding("QUOTE_KEYWORD_CHANGE", kc, span=span))
-            if code == "QUOTE_EXACT" and detail:
-                out.append(Finding("QUOTE_ELLIPSIS", f"left out: {detail}", span=span))
+            if code == "QUOTE_EXACT" and omissions:
+                sentences = db.sentences(rec)
+                a, _ = sentences.at(span[0])
+                _, b = sentences.at(span[1] - 1)
+                out.append(Finding("QUOTE_ELLIPSIS", f"left out: {detail}", span=(a, b),
+                                   use_index=use_index, omitted_spans=omissions))
                 dropped = drops_qualifier(detail)
                 if dropped:
-                    out.append(Finding("ELLIPSIS_DROPS_LIMIT", f"the ellipsis drops '{dropped}'", span=span))
+                    out.append(Finding("ELLIPSIS_DROPS_LIMIT", f"the ellipsis drops '{dropped}'",
+                                       span=span, use_index=use_index))
             if qspan is None or code == "QUOTE_EXACT":
                 qspan = span
-                _page_findings(out, db, rec, u, span)
+                _page_findings(out, db, rec, u, span, use_index)
             kind = db.opinion_kind(rec, span[0])
             # A dissent the brief names as one ("(Brandeis, J., dissenting)", "the dissent
             # observed") is quoted honestly, like a named concurrence below (exam brief 28:
@@ -617,47 +637,54 @@ def run_checks(item: CitationItem, db: CaseDB, as_of: str) -> list[Finding]:
                                    "judge's view), not the court's opinion, and the brief does not say so", span=span))
     # every use counts: a repeat citation without a quote still has its pin checked
     seen_pins = set()
-    for u in item.uses:
-        # Skip uses already checked with a quote, uses with no pin, and repeated pins.
-        if u.quote or not u.pins or tuple(u.pins) in seen_pins:
+    for use_index, u in enumerate(item.uses, 1):
+        pin_key = (norm_reporter(u.reporter), tuple(u.pins))
+        if not u.pins or pin_key in seen_pins:
             continue
-        seen_pins.add(tuple(u.pins))
-        _pin_range(out, db, rec, u)
+        seen_pins.add(pin_key)
+        if not u.quote or not any(f.use_index == use_index and f.code in {"QUOTE_EXACT", "QUOTE_ALTERED"}
+                                  for f in out):
+            _pin_range(out, db, rec, u)
 
     # overruled as of the date
     # (one lookup in the sorted overruled index built at load time)
     for c in db.overruled_as_of(rec["case_id"], as_of):
+        evidence = c["evidence"]
+        span = (evidence["start"], evidence["end"])
+        scope = c["scope"]
         later = db.by_id[c["by_case_id"]]["text"]
         sentence = later[c["sentence_start"]:c["sentence_end"]]
-        # The sentences after it that say which point is overruled (none: only the sentence).
-        scope = later[c["sentence_end"]:c.get("scope_end", c["sentence_end"])].strip()
-        # A "left in force" sentence is no part of the overruled holding: its words (relief,
-        # scope) would inflate the overlap with a brief that relies on the part left alone.
-        held = " ".join([sentence] + [s for s in _scope_sentences(scope)
-                                      if not config.LEFT_IN_FORCE_RE.search(s)])
-        # A partial overruling counts as a full one when the brief relies on the overruled
-        # holding (word overlap); otherwise the judge decides which part the brief uses.
-        partial = c.get("partial") and holding_overlap(held, rec, item) < config.PARTIAL_OVERLAP_MIN
-        # other grounds first, then partial ("to the extent"); then strong -> candidate;
-        # weak -> a hint for the judge only. Only OVERRULE_CANDIDATE is flagged by code.
-        code = ("OVERRULED_OTHER_GROUNDS" if c["other_grounds"]
-                else "OVERRULED_IN_PART" if partial
-                else "OVERRULE_HINT" if c["weak"] else "OVERRULE_CANDIDATE")
-        # Detail = date + the overruling sentence + its scope sentences (capped) for the judge.
-        # The span and record_id point at the OVERRULING ruling, for the evidence.
+        # The sentences after it that say which point is overruled, and any that leave another
+        # rule in force (that rule stays good law, so its words are no part of the overruled one).
+        parts = _scope_sentences(later[c["sentence_end"]:c.get("scope_end", c["sentence_end"])].strip())
+        point = " ".join(x for x in parts if not config.LEFT_IN_FORCE_RE.search(x))
+        left = " ".join(x for x in parts if config.LEFT_IN_FORCE_RE.search(x))
+        rule_matches = [overruling.matching_rule(c, [u.quote or u.proposition or u.context]) for u in item.uses]
+        # Code confirms a partial overruling only when the rule index says the brief's rule was
+        # displaced. A brief that shares the overruled point's words is a candidate for the judge:
+        # word overlap alone also matches a brief that relies on the rule left in force.
+        confirmed = scope == "full" or (scope == "partial" and "displaced" in rule_matches)
+        # The sentence alone counts too: "We overrule X, which required A." names the point
+        # itself, and the sentences after it can be about something else (real golden brief 24).
+        # Only when it states a rule: "on the point addressed here" alone has no words of its own.
+        states_rule = bool(_content_words(sentence) - _content_words(rec.get("case_name") or ""))
+        relies = max(holding_overlap(sentence, rec, item) if states_rule else 0.0,
+                     holding_overlap(" ".join([sentence, point]), rec, item)) >= config.PARTIAL_OVERLAP_MIN
+        all_preserved = bool(rule_matches) and all(match == "preserved" for match in rule_matches)
+        code = ("OVERRULE_PRESERVED" if all_preserved and scope != "full"
+                else "OVERRULED_OTHER_GROUNDS" if scope == "other_grounds"
+                else "OVERRULE_HINT" if scope == "uncertain"
+                else "OVERRULED_IN_PART" if scope == "partial" and not confirmed and not relies
+                else "OVERRULE_CANDIDATE")
+        # Detail = date + the overruling sentence + its labelled scope (capped) for the judge, so
+        # "on the point addressed here" is not read as the brief's point.
         detail = f"decided {c['by_date']}: {sentence[:400]}"
-        if scope:
-            # Label the parts, so "on the point addressed here" is not read as the brief's
-            # point: the overruled point is what the next sentences say, and a sentence that
-            # leaves another rule in force keeps that rule good law.
-            parts = _scope_sentences(scope)
-            point = " ".join(s for s in parts if not config.LEFT_IN_FORCE_RE.search(s))
-            left = " ".join(s for s in parts if config.LEFT_IN_FORCE_RE.search(s))
-            detail += (f" || THE OVERRULED POINT (stated right after the overruling): {point}" if point else "")
-            detail += (f" || LEFT IN FORCE, still good law: {left}" if left else "")
-            detail = detail[:config.OVERRULE_DETAIL_MAX]
-        out.append(Finding(code, detail,
-                           span=(c["sentence_start"], c["sentence_end"]), record_id=c["by_case_id"]))
+        detail += f" || THE OVERRULED POINT (stated right after the overruling): {point}" if point else ""
+        detail += f" || LEFT IN FORCE, still good law: {left}" if left else ""
+        out.append(Finding(code, detail[:config.OVERRULE_DETAIL_MAX], span=span, record_id=c["by_case_id"]))
+        if confirmed:
+            out.append(Finding("OVERRULE_CONFIRMED", "overruling covers the cited proposition",
+                               span=span, record_id=c["by_case_id"]))
     return out
 
 
@@ -689,14 +716,14 @@ def holding_overlap(sentence: str, rec: dict, item: CitationItem) -> float:
     name = _content_words(rec.get("case_name") or "")
     held = _content_words(sentence) - name
     said = [_content_words((u.quote or "") + " " + u.context) - name for u in item.uses]
-    # Nothing to tell the parts apart (no holding words, or a bare citation that states no
-    # point): treat it as a full overruling, as before.
+    # Retain the candidate when there is no proposition to compare. Confirmation still needs proof.
     if not held or not any(said):
         return 1.0
     return max(len(held & s) / len(held) for s in said)
 
 
-def _page_findings(out: list[Finding], db: CaseDB, rec: dict, use: CitationUse, span) -> None:
+def _page_findings(out: list[Finding], db: CaseDB, rec: dict, use: CitationUse, span,
+                   use_index: int) -> None:
     """Add one page finding for a quote found at `span` (original-text offsets).
 
     Adds nothing if the use has no pin. Otherwise adds:
@@ -709,7 +736,13 @@ def _page_findings(out: list[Finding], db: CaseDB, rec: dict, use: CitationUse, 
     if not use.pins:
         return
     if not db.is_primary_reporter(rec, use.reporter):
-        out.append(Finding("PAGE_UNCHECKED", "pin cite is in a parallel reporter"))
+        spans = db.pin_spans(rec, use.reporter, use.pins)
+        if any(a < span[1] and span[0] < b for a, b in spans):
+            out.append(Finding("PAGE_OK", f"quote on mapped parallel pin {use.pins}", span=span))
+        elif len(spans) == len(use.pins) and not use.pin_note:
+            out.append(Finding("PAGE_MISMATCH", f"quote outside mapped parallel pin {use.pins}", span=span, use_index=use_index))
+        else:
+            out.append(Finding("PAGE_UNCHECKED", "parallel pinpoint is not fully mapped"))
         return
     if not db.pages_known(rec):
         # Long ruling with no page marks: which page the quote is on is unknown. Only a pin
@@ -731,7 +764,8 @@ def _page_findings(out: list[Finding], db: CaseDB, rec: dict, use: CitationUse, 
         # "142 n.3": the footnote's text may be printed pages later (end of the opinion).
         out.append(Finding("PAGE_UNCHECKED", f"pin is a footnote; its text is printed on page {p0}"))
     else:
-        out.append(Finding("PAGE_MISMATCH", f"quote found on page {p0}{'-' + str(p1) if p1 != p0 else ''}, brief cites {use.pins}"))
+        out.append(Finding("PAGE_MISMATCH", f"quote found on page {p0}{'-' + str(p1) if p1 != p0 else ''}, "
+                           f"brief cites {use.pins}", span=span, use_index=use_index))
 
 
 def _pin_range(out: list[Finding], db: CaseDB, rec: dict, use: CitationUse) -> None:
@@ -745,8 +779,12 @@ def _pin_range(out: list[Finding], db: CaseDB, rec: dict, use: CitationUse) -> N
     """
     if not use.pins:
         return
+    if not re.search(r"[^\W\d_]", rec.get("text") or ""):
+        out.append(Finding("PAGE_UNCHECKED", "ruling has no readable page text"))
+        return
     if not db.is_primary_reporter(rec, use.reporter):
-        out.append(Finding("PAGE_UNCHECKED", "pin cite is in a parallel reporter"))
+        if len(db.pin_spans(rec, use.reporter, use.pins)) < len(use.pins):
+            out.append(Finding("PAGE_UNCHECKED", "parallel pinpoint is not fully mapped"))
         return
     lo, hi = db.page_range(rec)
     if not any(lo <= p <= hi for p in use.pins):
@@ -813,7 +851,7 @@ def code_verdict(findings: list[Finding]) -> tuple[str, str | None, float]:
     errors = []
     if "NAME_MISMATCH" in c:
         errors.append("WRONG_NAME")
-    if "OVERRULE_CANDIDATE" in c:
+    if "OVERRULE_CONFIRMED" in c:
         errors.append("OVERRULED")
     misquote_conf = 0.0
     if "QUOTE_KEYWORD_CHANGE" in c:
@@ -838,6 +876,7 @@ def code_verdict(findings: list[Finding]) -> tuple[str, str | None, float]:
     # 0.75 is just above VERIFY_MIN_CONF (0.70): code proof is good, but code cannot
     # check the stated holding, so it is not given higher confidence.
     if ("QUOTE_EXACT" in c and "PAGE_OK" in c and "NAME_MATCH" in c and "QUOTE_ELLIPSIS" not in c
-            and not c & {"QUOTE_ALTERED", "QUOTE_NOT_FOUND", "NAME_UNSURE"}):
+            and not c & {"QUOTE_ALTERED", "QUOTE_NOT_FOUND", "NAME_UNSURE",
+                         "OVERRULE_CANDIDATE", "OVERRULED_IN_PART"}):
         return "VERIFIED", None, 0.75
     return "CANNOT_VERIFY", None, 0.5

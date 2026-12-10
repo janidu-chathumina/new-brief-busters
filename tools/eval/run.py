@@ -36,6 +36,7 @@ import argparse
 import csv
 import functools
 import json
+import math
 import os
 import subprocess
 import sys
@@ -48,11 +49,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 # Short names for the known sets. "practice" is where the Cloud IDE puts the practice briefs.
 SETS = {"synthetic": Path(__file__).parent / "synthetic",
-        "practice": Path.home() / "environment" / "practice" / "brief-auditor",
+        "practice": ROOT / "practice" / "brief-auditor",
+        "fixtures": ROOT / "fixtures",
         # Pramod's 20 golden briefs (tests/golden/README.md); git-ignored, event-use only.
-        "golden": ROOT / "tests" / "golden" / "local"}
+        "golden": ROOT / "tests" / "golden" / "local",
+        "golden-real": ROOT / "tests" / "golden" / "real"}
 # The golden set has no database of its own: it uses the practice one.
-PRACTICE_DB = ROOT / "practice" / "brief-auditor" / "case-database" / "cases.jsonl"
+PRACTICE_DB = SETS["practice"] / "case-database" / "cases.jsonl"
 # USD per 1M tokens (input, output). TODO: fill from the Bedrock pricing page on Day 1.
 PRICES = {"global.anthropic.claude-haiku-4-5-20251001-v1:0": (1.0, 5.0)}
 
@@ -123,15 +126,27 @@ def main() -> int:
     ap.add_argument("--only", type=int)
     ap.add_argument("--real", action="store_true", help="use the real Bedrock judge")
     ap.add_argument("--remote", action="store_true", help="invoke the deployed runtime")
-    # --model: try another Bedrock model id for the judge (sets MODEL_ID).
-    ap.add_argument("--model")
+    ap.add_argument("--model", help="override the active judge's Bedrock profile")
+    ap.add_argument("--golden-text", action="store_true", help="use fixtures/golden read.json instead of PDF extraction")
+    ap.add_argument("--price-per-million", type=float, nargs=2, metavar=("INPUT", "OUTPUT"),
+                    help="USD input and output prices for a single-model replay")
     # --port: port of the local web server for synthetic briefs (must match synth --base-url).
     ap.add_argument("--port", type=int, default=8765)
     # -v: print every item, not only the ones that are not fully right.
     ap.add_argument("-v", "--verbose", action="store_true")
     a = ap.parse_args()
 
+    if a.golden_text and (a.set != "fixtures" or a.remote):
+        ap.error("--golden-text requires a local --set fixtures replay")
+    if a.set == "golden-real" and a.remote:
+        ap.error("--set golden-real requires local replay")
     folder = SETS.get(a.set, Path(a.set))
+    if a.set == "golden-real" and not all(
+        (folder / name).is_file() for name in ("requests.jsonl", "answers.jsonl")
+    ):
+        ap.error(f"--set golden-real requires the local requests and answers in {folder}")
+    if a.set == "practice" and not folder.joinpath("requests.jsonl").exists():
+        folder = Path.home() / "environment" / "practice" / "brief-auditor"
     # A set made by synth.py always has ocr_mock.json; the practice set does not.
     synthetic = (folder / "ocr_mock.json").exists()
     # env must be set before brief_auditor is imported (config reads it at import)
@@ -158,11 +173,18 @@ def main() -> int:
 
     # Imported only now, after the env vars above are set (see the note above).
     from brief_auditor import config
+    from brief_auditor.assemble import build_response
     from brief_auditor.casedb import get_db
+    from brief_auditor.checks import run_checks
+    from brief_auditor.citations import find_items
+    from brief_auditor.datatypes import BriefDoc, Segment
+    from brief_auditor.judge import judge_items
     from brief_auditor.pipeline import audit_with_stats
     from tools.eval.scorer import score_brief
 
     db = get_db()
+    model_id = config.MODEL_ID
+    price = a.price_per_million or PRICES.get(model_id)
     reqs = [json.loads(l) for l in open(folder / "requests.jsonl") if l.strip()]
     # Right answers by request_id. A set without answers.jsonl still runs, but is not scored.
     answers = {}
@@ -187,34 +209,58 @@ def main() -> int:
     for n, req in enumerate(reqs, start=1):
         if a.only and n != a.only:
             continue
-        if dash:
-            req["brief_url"] = req["brief_url"].replace("https://LEADERBOARD", dash.rstrip("/"))
+        original_url = req["brief_url"]
+        if dash and a.remote:
+            req["brief_url"] = original_url.replace("https://LEADERBOARD", dash.rstrip("/"))
         # Placeholder hosts (https://LEADERBOARD/..., golden https://GOLDEN_HOST/...): a local
         # run reads the PDF from the set's docs/ folder; the deployed runtime cannot.
-        if req["brief_url"].startswith(("https://LEADERBOARD/", "https://GOLDEN_HOST/")):
-            local = folder / "docs" / req["brief_url"].rsplit("/", 1)[1]
+        if original_url.startswith(("https://LEADERBOARD/", "https://GOLDEN_HOST/", "https://FIXTURE_HOST/")):
+            if a.set == "golden-real":
+                pdf_dir = ROOT / "real-tests"
+            else:
+                pdf_dir = folder / ("pdf" if "FIXTURE_HOST" in original_url else "docs")
+            local = pdf_dir / original_url.rsplit("/", 1)[1]
             if a.remote and "GOLDEN_HOST" in req["brief_url"]:
                 print("the golden set runs locally only (the runtime cannot read our files)")
                 return 2
             if not a.remote and local.exists():
-                req["brief_url"] = "file://" + str(local.resolve())
+                req["brief_url"] = local.resolve().as_uri()
+            elif a.set == "golden-real":
+                ap.error(f"Missing PDF for local replay: {local}")
+            elif not a.remote and dash and not a.golden_text:
+                req["brief_url"] = original_url.replace("https://LEADERBOARD", dash.rstrip("/"))
         t = time.monotonic()
         if a.remote:
             # No token stats come back from the remote runtime.
             resp, stats = remote_invoke(req), {}
+        elif a.golden_text:
+            raw = json.loads((folder / "golden" / Path(original_url).stem / "read.json").read_text())
+            raw["segments"] = [Segment(**segment) for segment in raw["segments"]]
+            doc = BriefDoc(**raw)
+            items = find_items(doc, db)
+            as_of = req["as_of"]
+            findings = {item.key: run_checks(item, db, as_of) for item in items}
+            stats = {}
+            judgements = judge_items(items, findings, db, as_of, t + config.DEADLINE_SECONDS, stats)
+            resp = build_response(items, findings, judgements, db, as_of, doc)
         else:
             resp, stats = audit_with_stats(req)
         secs = time.monotonic() - t
         ans = answers.get(req["request_id"])
         sc = score_brief(resp, ans, db) if ans else {"score": None, "pass": None, "items": [], "extra": [], "invalid": [], "leak": False}
         invalid += bool(sc["invalid"])
-        # Cost = tokens x price per million tokens (0 if the model is not in PRICES).
-        price = PRICES.get(config.MODEL_ID, (0, 0))
-        usd = (stats.get("input_tokens", 0) * price[0] + stats.get("output_tokens", 0) * price[1]) / 1e6
-        results.append({"n": n, "request_id": req["request_id"], "seconds": round(secs, 2), "usd": round(usd, 5),
+        usd = None
+        if config.JUDGE_MODE == "mock" and not a.remote and (a.golden_text or config.OCR_MODE in {"off", "mock"}):
+            usd = 0.0
+        elif price and not a.remote and (a.golden_text or config.OCR_MODE in {"off", "mock"}):
+            if not stats.get("escalations"):
+                usd = (stats.get("input_tokens", 0) * price[0] + stats.get("output_tokens", 0) * price[1]) / 1e6
+        results.append({"n": n, "request_id": req["request_id"], "seconds": round(secs, 4), "usd": usd,
+                        "model": model_id, "golden_text": a.golden_text,
                         "stats": stats, "score": sc, "response": resp})
+        cost = f"${usd:.4f}" if usd is not None else "cost n/a"
         print(f"\n=== brief {n}  score={sc['score']}  {'PASS' if sc['pass'] else 'FAIL'}  "
-              f"{secs:.1f}s  llm_calls={stats.get('llm_calls', 0)}  ${usd:.4f}  ocr={stats.get('ocr_pages')}")
+              f"{secs:.1f}s  llm_calls={stats.get('llm_calls', 0)}  {cost}  ocr={stats.get('ocr_pages')}")
         if sc["invalid"]:
             print("  INVALID:", sc["invalid"][:3])
         for it in sc["items"]:
@@ -233,9 +279,18 @@ def main() -> int:
         passes = sum(1 for r in scored if r["score"]["pass"])
         # p95 = the time that 95% of briefs finish within (shows the slow briefs, not the average).
         secs = sorted(r["seconds"] for r in results)
-        p95 = secs[min(len(secs) - 1, int(0.95 * len(secs)))]
-        usd = sum(r["usd"] for r in results) / max(1, len(results))
-        print(f"\nMEAN {mean:.3f}  PASS {passes}/{len(scored)}  p95 {p95:.1f}s  ${usd:.4f}/brief  invalid {invalid}")
+        p95 = secs[max(0, math.ceil(0.95 * len(secs)) - 1)]
+        usd = (sum(r["usd"] for r in results) / len(results)
+               if all(r["usd"] is not None for r in results) else None)
+        false_flags = sum(it["why"] == "false FLAG" for r in scored for it in r["score"]["items"])
+        missed = sum(it["expected"].startswith("FLAGGED") and it["why"] != "ok"
+                     for r in scored for it in r["score"]["items"])
+        calls = sum(r["stats"].get("llm_calls", 0) for r in results)
+        invalid_replies = sum(r["stats"].get("judge_reply_failures", 0) for r in results)
+        cost = f"${usd:.4f}/brief" if usd is not None else "cost n/a"
+        print(f"\nMEAN {mean:.3f}  PASS {passes}/{len(scored)}  p95 {p95:.3f}s  {cost}  "
+              f"false flags {false_flags}  missed errors {missed}  invalid responses {invalid}  "
+              f"invalid judge replies {invalid_replies}  model calls {calls}")
         # Save the full results (one JSON file per run) and add one summary row to history.csv.
         runs = ROOT / "runs"
         runs.mkdir(exist_ok=True)
@@ -248,8 +303,8 @@ def main() -> int:
             # Write the header row only when the file is new.
             if new:
                 w.writerow(["time", "sha", "set", "judge", "model", "mean", "pass_rate", "p95_s", "usd_per_brief"])
-            w.writerow([stamp, sha, a.set, os.environ["JUDGE_MODE"], config.MODEL_ID, round(mean, 3),
-                        round(passes / len(scored), 3), p95, round(usd, 5)])
+            w.writerow([stamp, sha, a.set, os.environ["JUDGE_MODE"], model_id, round(mean, 3),
+                        round(passes / len(scored), 3), p95, round(usd, 5) if usd is not None else ""])
     return 1 if invalid else 0
 
 

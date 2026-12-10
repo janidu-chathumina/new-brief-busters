@@ -383,6 +383,35 @@ def test_rule_E18_docx_indented_paragraph():
     assert doc.text[s:e].startswith("We hold") and doc.text[s:e].endswith("come to an end.")
 
 
+def test_multiple_small_insets_are_read_in_page_order(monkeypatch):
+    from brief_auditor import extract
+
+    pdf = pymupdf.open()
+    page = pdf.new_page()
+    page.insert_text((60, 70), "Before the illustrations, the court considers the evidence.")
+    page.insert_text((60, 215), "Between the illustrations, the court distinguishes the facts.")
+    page.insert_text((60, 370), "After the illustrations, the court sets out the remedy.")
+    pix = pymupdf.Pixmap(pymupdf.csGRAY, pymupdf.IRect(0, 0, 200, 65), False)
+    pix.clear_with(255)
+    page.insert_image(pymupdf.Rect(60, 115, 260, 180), pixmap=pix)
+    page.insert_image(pymupdf.Rect(60, 260, 300, 345), pixmap=pix, keep_proportion=False)
+
+    def transcribe(png, page_no, _sha):
+        assert page_no == 1
+        width = pymupdf.Pixmap(png).width
+        return "412 Dun. Rep. 3d 218" if width < 600 else "96 Dun. App. 310"
+
+    monkeypatch.setattr(config, "OCR_MODE", "mock")
+    monkeypatch.setattr(extract, "_ocr", transcribe)
+    doc = extract_brief(pdf.tobytes(), "pdf")
+    markers = ["Before the illustrations", "412 Dun. Rep. 3d 218",
+               "Between the illustrations", "96 Dun. App. 310", "After the illustrations"]
+    offsets = [doc.text.index(marker) for marker in markers]
+    assert offsets == sorted(offsets)
+    assert doc.ocr_pages == [1]
+    assert len([segment for segment in doc.segments if segment.ocr]) == 2
+
+
 def test_every_inset_image_on_a_text_page_is_ocrd_largest_first(monkeypatch):
     """A text page with a small logo and two insets: both insets are OCR'd, the logo is not.
 
@@ -683,3 +712,9 @@ def test_ocr_vision_does_not_retry_when_the_image_is_already_small(monkeypatch):
     with pytest.raises(RuntimeError, match="some other failure"):
         extract._ocr_vision(small_png)
     assert len(calls) == 1
+
+
+def test_ocr_text_loses_accents_so_citations_match():
+    """Textract read "Dún. Rep. 3d" for "Dun. Rep. 3d" (real golden brief 18)."""
+    from brief_auditor.extract import _join_ocr_lines
+    assert _join_ocr_lines("405 Dún. Rep. 3d 91,\n93") == "405 Dun. Rep. 3d 91, 93"

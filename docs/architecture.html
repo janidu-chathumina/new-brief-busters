@@ -1,0 +1,308 @@
+<title>Brief Auditor Architecture</title>
+<meta name="claude:search" content="Architecture diagram of the Brief Auditor AgentCore system. Shows how main.invoke() routes a request by payload shape into two paths: a scripted-exam pipeline (fetch, extract, find citations, lookup, code checks, AI judge, assemble) that returns one JSON object, versus a judged-exam chat path that streams text through a Strands agent with memory. Both paths share one citation-lookup step that prefers a Gateway Lambda and falls back to a local case database. Looks like a flowchart with two parallel columns meeting at a shared component at the bottom.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+  /* layout: two parallel pipelines (scripted vs. chat) branching from one router, rejoining at one shared lookup component */
+  :root {
+    --bg: #f3f4f6;
+    --fg: #171a21;
+    --muted: #5b6270;
+    --line: #c9cdd4;
+    --card: #ffffff;
+    --accent: #3458c4;
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #12151b;
+      --fg: #e7e9ee;
+      --muted: #9aa1b0;
+      --line: #2a2f3a;
+      --card: #1a1e26;
+      --accent: #7a9bff;
+      color-scheme: dark;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #12151b;
+    --fg: #e7e9ee;
+    --muted: #9aa1b0;
+    --line: #2a2f3a;
+    --card: #1a1e26;
+    --accent: #7a9bff;
+    color-scheme: dark;
+  }
+
+  * { box-sizing: border-box; }
+  body {
+    background: var(--bg);
+    color: var(--fg);
+    font-family: 'Inter', system-ui, sans-serif;
+    padding-left: max(16px, env(safe-area-inset-left, 0px));
+    padding-right: max(16px, env(safe-area-inset-right, 0px));
+    padding-block: 28px 40px;
+  }
+  main {
+    max-width: 1080px;
+    margin: 0 auto;
+  }
+  h1 {
+    font-family: 'Space Grotesk', 'Inter', sans-serif;
+    font-size: 1.6rem;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    margin: 0 0 4px;
+    text-wrap: balance;
+  }
+  p.lede {
+    color: var(--muted);
+    font-size: 0.92rem;
+    max-width: 65ch;
+    margin: 0 0 24px;
+    line-height: 1.5;
+  }
+  figure {
+    margin: 0;
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 12px;
+  }
+  .scroll {
+    overflow-x: auto;
+  }
+  svg {
+    display: block;
+    width: 100%;
+    height: auto;
+    min-width: 760px;
+    color: var(--fg);
+  }
+  svg text { font-family: 'Inter', sans-serif; }
+  .mono { font-family: 'JetBrains Mono', ui-monospace, monospace; }
+  .lbl { fill: var(--muted); }
+  .edge { stroke: var(--muted); fill: none; stroke-width: 1.4; }
+  .box { fill: var(--card); stroke: var(--line); stroke-width: 1.4; }
+  .boxAccent { fill: var(--card); stroke: var(--accent); stroke-width: 2.2; }
+  .head { fill: var(--fg); font-weight: 700; font-size: 12.5px; }
+  .headAccent { fill: var(--accent); font-weight: 700; font-size: 12.5px; }
+  .sub { fill: var(--muted); font-size: 10.5px; }
+  .section { fill: var(--fg); font-weight: 700; font-size: 12.5px; }
+
+  figcaption {
+    color: var(--muted);
+    font-size: 0.85rem;
+    line-height: 1.55;
+    max-width: 72ch;
+    margin: 16px auto 0;
+  }
+  .key {
+    color: var(--accent);
+    font-weight: 600;
+  }
+  ul.facts {
+    list-style: none;
+    margin: 20px 0 0;
+    padding: 0;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 10px;
+  }
+  ul.facts li {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 10px 12px;
+    font-size: 0.82rem;
+    color: var(--muted);
+    line-height: 1.45;
+  }
+  ul.facts li b { color: var(--fg); }
+</style>
+
+<main>
+  <h1>Brief Auditor — request routing &amp; pipeline</h1>
+  <p class="lede">
+    One entrypoint, two execution models, one shared lookup. <code class="mono">main.invoke()</code>
+    decides everything from the shape of the payload, not from who is calling.
+  </p>
+
+  <figure>
+    <div class="scroll">
+      <svg viewBox="0 0 1040 900" role="img" aria-label="Flowchart: main.invoke routes by payload shape into a seven-stage scripted pipeline that returns one JSON object, or a streaming chat path through a Strands agent with memory; both paths resolve citations through a shared lookup that prefers a Gateway Lambda and falls back to a local case database.">
+        <defs>
+          <marker id="arrow" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/>
+          </marker>
+          <marker id="arrowAccent" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/>
+          </marker>
+        </defs>
+
+        <!-- top row: response (scripted), request, response (stream) -->
+        <rect class="box" x="40" y="10" width="300" height="40" rx="6"/>
+        <text class="head" x="190" y="34" text-anchor="middle">Response → JSON object</text>
+
+        <rect class="box" x="420" y="10" width="200" height="40" rx="6"/>
+        <text class="head" x="520" y="34" text-anchor="middle">Request payload</text>
+
+        <rect class="box" x="700" y="10" width="300" height="40" rx="6"/>
+        <text class="head" x="850" y="34" text-anchor="middle">Response → text stream</text>
+
+        <line class="edge" x1="520" y1="50" x2="520" y2="74" marker-end="url(#arrow)"/>
+
+        <!-- decision diamond -->
+        <polygon class="box" points="520,75 650,130 520,185 390,130"/>
+        <text class="mono" x="520" y="123" text-anchor="middle" font-size="11.5">main.invoke(payload)</text>
+        <text class="lbl" x="520" y="140" text-anchor="middle" font-size="10.5">payload shape?</text>
+
+        <line class="edge" x1="390" y1="130" x2="196" y2="226" marker-end="url(#arrow)"/>
+        <text class="lbl" x="300" y="172" text-anchor="middle" font-size="10.5">has brief_url / task</text>
+
+        <line class="edge" x1="650" y1="130" x2="844" y2="226" marker-end="url(#arrow)"/>
+        <text class="lbl" x="750" y="172" text-anchor="middle" font-size="10.5">{"prompt": …} only</text>
+
+        <!-- column headers -->
+        <text class="section" x="190" y="214" text-anchor="middle">Scripted exam — pipeline.audit()</text>
+        <text class="section" x="850" y="214" text-anchor="middle">Judged exam — chat.stream()</text>
+
+        <!-- LEFT COLUMN: scripted pipeline -->
+        <!-- B1 fetch -->
+        <rect class="box" x="40" y="230" width="300" height="44" rx="6"/>
+        <text class="mono head" x="56" y="248">fetch.py</text>
+        <text class="sub" x="56" y="263">fetch_brief(brief_url) → bytes, fmt</text>
+        <line class="edge" x1="190" y1="274" x2="190" y2="285" marker-end="url(#arrow)"/>
+
+        <!-- B2 extract -->
+        <rect class="box" x="40" y="286" width="300" height="44" rx="6"/>
+        <text class="mono head" x="56" y="304">extract.py</text>
+        <text class="sub" x="56" y="319">→ BriefDoc (clean visible text, pages)</text>
+        <line class="edge" x1="190" y1="330" x2="190" y2="341" marker-end="url(#arrow)"/>
+
+        <!-- B3 citations -->
+        <rect class="box" x="40" y="342" width="300" height="44" rx="6"/>
+        <text class="mono head" x="56" y="360">citations.py</text>
+        <text class="sub" x="56" y="375">find_items() → CitationItem[], grouped by case</text>
+        <line class="edge" x1="190" y1="386" x2="190" y2="397" marker-end="url(#arrow)"/>
+
+        <!-- B4 lookup -->
+        <rect class="box" x="40" y="398" width="300" height="44" rx="6"/>
+        <text class="mono head" x="56" y="416">lookup</text>
+        <text class="sub" x="56" y="431">casedb.py / gateway.py → case record</text>
+        <line class="edge" x1="190" y1="442" x2="190" y2="453" marker-end="url(#arrow)"/>
+
+        <!-- B5 checks -->
+        <rect class="box" x="40" y="454" width="300" height="44" rx="6"/>
+        <text class="mono head" x="56" y="472">checks.py</text>
+        <text class="sub" x="56" y="487">run_checks() → Finding[] (name, quote, page…)</text>
+        <line class="edge" x1="190" y1="498" x2="190" y2="509" marker-end="url(#arrow)"/>
+
+        <!-- B6 judge (accent: the only AI call in this path) -->
+        <rect class="boxAccent" x="40" y="510" width="300" height="44" rx="6"/>
+        <text class="mono headAccent" x="56" y="528">judge.py</text>
+        <text class="sub" x="56" y="543">AI judge: one call per citation with ruling text</text>
+        <line class="edge" x1="190" y1="554" x2="190" y2="565" marker-end="url(#arrow)"/>
+
+        <!-- B7 assemble -->
+        <rect class="box" x="40" y="566" width="300" height="44" rx="6"/>
+        <text class="mono head" x="56" y="584">assemble.py</text>
+        <text class="sub" x="56" y="599">verdict rules + evidence cut by code from text</text>
+        <line class="edge" x1="190" y1="610" x2="190" y2="625" marker-end="url(#arrow)"/>
+
+        <!-- final return -->
+        <rect class="box" x="40" y="626" width="300" height="40" rx="6"/>
+        <text class="mono head" x="56" y="644">pipeline.audit(request)</text>
+        <text class="sub" x="56" y="658">→ one JSON dict — RETURN, no streaming</text>
+
+        <!-- RIGHT COLUMN: chat path -->
+        <!-- R1 session -->
+        <rect class="box" x="700" y="230" width="300" height="44" rx="6"/>
+        <text class="mono head" x="716" y="248">chat.py</text>
+        <text class="sub" x="716" y="263">session_id from context, actor_id from payload</text>
+        <line class="edge" x1="850" y1="274" x2="850" y2="285" marker-end="url(#arrow)"/>
+
+        <!-- R2 recall -->
+        <rect class="box" x="700" y="286" width="300" height="44" rx="6"/>
+        <text class="mono head" x="716" y="304">memory.recall()</text>
+        <text class="sub" x="716" y="319">long-term records + this actor's recent events</text>
+        <line class="edge" x1="850" y1="330" x2="850" y2="341" marker-end="url(#arrow)"/>
+
+        <!-- R3 agent -->
+        <rect class="box" x="700" y="342" width="300" height="64" rx="6"/>
+        <text class="mono head" x="716" y="360">Strands agent</text>
+        <text class="sub" x="716" y="375">cached per session (CHAT_CACHE_SIZE)</text>
+        <text class="sub" x="716" y="390">tools: audit_brief, check_citation,</text>
+        <text class="sub" x="716" y="402">lookup_citations</text>
+        <line class="edge" x1="850" y1="406" x2="850" y2="421" marker-end="url(#arrow)"/>
+
+        <!-- R4 yield -->
+        <rect class="box" x="700" y="422" width="300" height="44" rx="6"/>
+        <text class="mono head" x="716" y="440">yield text chunks</text>
+        <text class="sub" x="716" y="455">async generator — runtime streams it</text>
+        <line class="edge" x1="850" y1="466" x2="850" y2="477" marker-end="url(#arrow)"/>
+
+        <!-- R5 remember -->
+        <rect class="box" x="700" y="478" width="300" height="44" rx="6"/>
+        <text class="mono head" x="716" y="496">memory.remember()</text>
+        <text class="sub" x="716" y="511">CreateEvent — saves user + assistant turn</text>
+
+        <!-- cross arrow: agent tool audit_brief calls the scripted pipeline -->
+        <path class="edge" d="M700,360 C 560,360 480,646 340,646" marker-end="url(#arrow)"/>
+        <text class="lbl" x="528" y="458" text-anchor="middle" font-size="10">tool: audit_brief() → pipeline.audit()</text>
+
+        <!-- margin returns to top response boxes -->
+        <path class="edge" d="M40,646 L20,646 L20,30 L39,30" marker-end="url(#arrow)"/>
+        <path class="edge" d="M1000,440 L1020,440 L1020,30 L901,30" marker-end="url(#arrow)"/>
+        <text class="lbl" x="860" y="440" text-anchor="end" font-size="10">chunks streamed as generated</text>
+
+        <!-- shared lookup component -->
+        <rect class="box" x="370" y="750" width="300" height="50" rx="6"/>
+        <text class="head" x="520" y="770" text-anchor="middle">Lookup: citation → case record</text>
+        <text class="sub" x="520" y="785" text-anchor="middle">(casedb.py / gateway.py)</text>
+
+        <path class="edge" d="M340,420 C 430,420 430,775 369,775" marker-end="url(#arrow)"/>
+        <text class="lbl" x="372" y="610" text-anchor="middle" font-size="10">casedb.lookup /</text>
+        <text class="lbl" x="372" y="622" text-anchor="middle" font-size="10">gateway.lookup_citations</text>
+
+        <path class="edge" d="M700,392 C 600,392 600,775 671,775" marker-end="url(#arrow)"/>
+        <text class="lbl" x="642" y="610" text-anchor="middle" font-size="10">check_citation /</text>
+        <text class="lbl" x="642" y="622" text-anchor="middle" font-size="10">lookup_citations</text>
+
+        <!-- gateway / local fallback -->
+        <rect class="box" x="230" y="840" width="270" height="44" rx="6"/>
+        <text class="head" x="365" y="858" text-anchor="middle">Gateway Lambda</text>
+        <text class="sub" x="365" y="873" text-anchor="middle">(MCP tool, gateway.py)</text>
+
+        <rect class="box" x="600" y="840" width="270" height="44" rx="6"/>
+        <text class="head" x="735" y="858" text-anchor="middle">local CaseDB index</text>
+        <text class="sub" x="735" y="873" text-anchor="middle">(cases.jsonl, in-process)</text>
+
+        <line class="edge" x1="430" y1="800" x2="375" y2="839" marker-end="url(#arrow)"/>
+        <text class="lbl" x="400" y="822" text-anchor="middle" font-size="10">GATEWAY_MODE on</text>
+
+        <line class="edge" x1="610" y1="800" x2="705" y2="839" stroke-dasharray="6,4" marker-end="url(#arrow)"/>
+        <text class="lbl" x="700" y="822" text-anchor="middle" font-size="10">fallback: off / fails</text>
+      </svg>
+    </div>
+    <figcaption>
+      <code class="mono">main.invoke()</code> routes purely on payload shape, never on who is calling.
+      A request with <code class="mono">brief_url</code>/<code class="mono">task</code> runs the seven-stage
+      pipeline once and <span class="key">returns a single JSON object</span> — no streaming, no text around it.
+      A bare <code class="mono">{"prompt": …}</code> message <span class="key">streams</span> through
+      <code class="mono">chat.py</code>'s Strands agent, which keeps cross-session memory and can call the
+      same pipeline as a tool (<code class="mono">audit_brief</code>). Both paths resolve every citation through
+      one lookup step, which prefers the Gateway Lambda and <span class="key">falls back to the local case
+      database</span> when the Gateway is off or fails.
+    </figcaption>
+  </figure>
+
+  <ul class="facts">
+    <li><b>Only one AI call is required.</b> judge.py is the one step in the scripted path that makes a model
+      call — code decides everything else; the model only judges meaning it can't check mechanically.</li>
+    <li><b>One output shape, strictly.</b> Every item carries exactly key, verdict, error_type, evidence,
+      confidence — a per-item failure degrades to CANNOT_VERIFY, a whole-request failure degrades to the
+      abstain shape.</li>
+    <li><b>Lookup never hard-fails.</b> gateway.py returns <code class="mono">None</code> on failure rather than
+      raising, so the pipeline always has a local index to fall back to.</li>
+  </ul>
+</main>

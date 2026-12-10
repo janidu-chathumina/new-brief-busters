@@ -91,17 +91,26 @@ def test_response_shape_evidence_and_no_leak(tiny_db):
 
 
 def test_overruled_evidence_from_overruling_ruling(tiny_db):
-    """With as_of after 2025-02-14, Harlow is FLAGGED OVERRULED, with proof from the LATER ruling.
-
-    The evidence is the sentence in Vance (ruling "b") that says "it is overruled", because
-    that is where the proof of the overruling is (config OVERRULED_EVIDENCE_FROM).
-    """
-    # The brief relies on the waiver holding, the part Vance overrules "to the extent" of.
-    waiver = "A landlord who accepts rent waives the right to terminate. Harlow v. Benning, 412 Dun. Rep. 3d 218, 219."
-    resp = run(tiny_db, as_of="2025-06-30", brief=waiver)
-    x = {i["key"]: i for i in resp["items"]}["412 Dun. Rep. 3d 218"]
+    """A scoped overruling uses the later ruling as evidence once the judge links the propositions."""
+    doc = doc_of("A landlord waives termination by accepting rent. Harlow v. Benning, 412 Dun. Rep. 3d 218.")
+    items = find_items(doc, tiny_db)
+    as_of = "2025-02-14"
+    findings = {item.key: run_checks(item, tiny_db, as_of) for item in items}
+    judgement = Judgement("FLAGGED", "OVERRULED",
+                          "holds that a landlord waives the right to terminate by accepting rent", 0.95, "")
+    resp = build_response(items, findings, {items[0].key: judgement}, tiny_db, as_of, doc)
+    x = resp["items"][0]
     assert (x["verdict"], x["error_type"]) == ("FLAGGED", "OVERRULED")
     assert x["evidence"] in tiny_db.by_id["b"]["text"] and "overruled" in x["evidence"]
+
+
+def test_surviving_proposition_verifies_after_partial_overruling(tiny_db):
+    resp = run(tiny_db, as_of="2025-02-14", judgements={
+        "412 Dun. Rep. 3d 218": Judgement("VERIFIED", None, "economic duress is voidable", 0.95, ""),
+    })
+    item = resp["items"][0]
+    assert item["verdict"] == "VERIFIED"
+    assert item["evidence"] in tiny_db.by_id["a"]["text"]
 
 
 def test_model_support_quote_becomes_sentence(tiny_db):
@@ -393,3 +402,102 @@ def test_misrepresented_holding_on_an_exact_majority_quote_keeps_the_flag():
     f = [Finding("NAME_MATCH", ""), Finding("QUOTE_EXACT", ""), Finding("PAGE_OK", "")]
     mis = Judgement("FLAGGED", "MISREPRESENTED_HOLDING", None, 0.85, "")
     assert decide(it, f, mis)[:2] == ("FLAGGED", "MISREPRESENTED_HOLDING")
+
+
+def test_overruling_candidate_copies_adjacent_scope_evidence(tiny_db):
+    from brief_auditor.casedb import CaseDB
+
+    later = dict(tiny_db.by_id["b"])
+    later["text"] += (
+        "Rent acceptance alone does not waive the landlord's right to terminate. "
+        "The opinion leaves the separate economic duress holding in force."
+    )
+    db = CaseDB([later if rec["case_id"] == "b" else rec for rec in tiny_db.records])
+    doc = doc_of("A landlord waives termination by accepting rent. Harlow v. Benning, 412 Dun. Rep. 3d 218.")
+    item = find_items(doc, db)[0]
+    as_of = "2025-02-14"
+    findings = {item.key: run_checks(item, db, as_of)}
+    for candidate, support in [(1, None), (None, "Rent acceptance alone does not waive the landlord's right")]:
+        judgement = Judgement("FLAGGED", "OVERRULED", support, 0.95, "", candidate)
+        resp = build_response([item], findings, {item.key: judgement}, db, as_of, doc)
+        entry = resp["items"][0]
+        assert entry["error_type"] == "OVERRULED"
+        assert "Rent acceptance alone" in entry["evidence"] and "it is overruled." in entry["evidence"]
+        assert entry["evidence"] in later["text"]
+
+    trace = {}
+    invalid = Judgement("FLAGGED", "OVERRULED", None, 0.95, "", 2)
+    resp = build_response([item], findings, {item.key: invalid}, db, as_of, doc, diagnostics=trace)
+    assert resp["items"][0]["verdict"] == "CANNOT_VERIFY"
+    assert trace[item.key]["abstention_reason"] == "no_supporting_evidence"
+
+
+def test_proven_alteration_in_repeated_quote_blocks_model_verification():
+    findings = [Finding("QUOTE_EXACT", "first use"), Finding("QUOTE_ALTERED", "second use", score=0.8)]
+    confirmed = Judgement("VERIFIED", None, None, 0.95, "")
+    assert decide(None, findings, confirmed)[:2] == ("FLAGGED", "MISQUOTE")
+
+
+def test_wrong_page_needs_a_mappable_pin(tiny_db):
+    doc = doc_of("The ruling addresses economic duress. Harlow v. Benning, 112 Dun. App. 119, 123.")
+    item = find_items(doc, tiny_db)[0]
+    findings = run_checks(item, tiny_db, "2020-01-01")
+    judgement = Judgement("FLAGGED", "WRONG_PAGE", "economic duress is voidable", 0.95, "")
+    assert decide(item, findings, judgement, db=tiny_db)[:2] == ("CANNOT_VERIFY", None)
+
+
+def test_holding_flag_requires_decision_evidence(tiny_db):
+    doc = doc_of("A landlord can lose the right to terminate by accepting rent. Harlow v. Benning, 412 Dun. Rep. 3d 218.")
+    item = find_items(doc, tiny_db)[0]
+    findings = {item.key: run_checks(item, tiny_db, "2020-01-01")}
+    for support in (None, "The question is whether a landlord may terminate a lease after accepting rent",
+                    "qualifying text the judge invented"):
+        verdict = Judgement("FLAGGED", "MISREPRESENTED_HOLDING", support, 0.95, "")
+        response = build_response([item], findings, {item.key: verdict}, tiny_db, "2020-01-01", doc)
+        assert response["items"][0]["verdict"] == "CANNOT_VERIFY"
+    wrong = doc_of("Accepting rent never waives the right to terminate. Harlow v. Benning, 412 Dun. Rep. 3d 218.")
+    wrong_item = find_items(wrong, tiny_db)[0]
+    verdict = Judgement("FLAGGED", "MISREPRESENTED_HOLDING",
+                        "waives the right to terminate the lease for that breach", 0.95, "")
+    response = build_response([wrong_item], findings, {wrong_item.key: verdict}, tiny_db, "2020-01-01", wrong)
+    assert response["items"][0]["error_type"] == "MISREPRESENTED_HOLDING"
+
+
+GOOD_QUOTE = "A contract signed under economic duress is voidable, not void."
+
+
+def _quoted_item(tiny_db, quote):
+    doc = doc_of(f"“{quote}” Harlow v. Benning, 412 Dun. Rep. 3d 218, 221.")
+    item = find_items(doc, tiny_db)[0]
+    return doc, item, run_checks(item, tiny_db, "2020-01-01")
+
+
+def test_support_quote_found_by_sentence_without_model_notes(tiny_db):
+    """The model adds a sentence of its own and a "(page 221, dissent only)" note: the
+    ruling's sentence is still found and becomes the evidence."""
+    doc, item, f = _quoted_item(tiny_db, GOOD_QUOTE)
+    j = Judgement("VERIFIED", None, f"The rule is settled. {GOOD_QUOTE} (page 221, majority)", 0.95, "")
+    entry = build_response([item], {item.key: f}, {item.key: j}, tiny_db, "2020-01-01", doc)["items"][0]
+    assert entry["verdict"] == "VERIFIED" and GOOD_QUOTE.rstrip(".") in entry["evidence"]
+
+
+def test_plain_ellipsis_does_not_support_a_model_misquote(tiny_db):
+    """An exact quote with a harmless "…" (no limiting word dropped) is not a MISQUOTE."""
+    doc, item, f = _quoted_item(tiny_db, "A contract signed … is voidable, not void.")
+    assert {"QUOTE_EXACT", "QUOTE_ELLIPSIS"} <= {x.code for x in f}
+    j = Judgement("FLAGGED", "MISQUOTE", None, 0.9, "")
+    assert decide(item, f, j, db=tiny_db)[:2] != ("FLAGGED", "MISQUOTE")
+
+
+def test_dissent_rule_stated_as_holding_uses_the_majority_rule_as_evidence(tiny_db):
+    """The brief states the dissent's rule as the holding; the model's support is the dissent.
+    The evidence is the majority sentence on the same point."""
+    doc = doc_of("In Harlow v. Benning, 412 Dun. Rep. 3d 218 (2019), the court held that a landlord's "
+                 "acceptance of rent never waives a breach of the lease.")
+    item = find_items(doc, tiny_db)[0]
+    f = run_checks(item, tiny_db, "2020-01-01")
+    j = Judgement("FLAGGED", "MISREPRESENTED_HOLDING",
+                  "I would hold that acceptance of rent never waives a breach. (dissent only)", 0.98, "")
+    entry = build_response([item], {item.key: f}, {item.key: j}, tiny_db, "2020-01-01", doc)["items"][0]
+    assert entry["error_type"] == "MISREPRESENTED_HOLDING"
+    assert entry["evidence"].startswith("We hold that a landlord who accepts rent")

@@ -123,6 +123,43 @@ def test_keepalive_when_nothing_to_judge(tiny_db, monkeypatch):
     assert called == [1]
 
 
+def test_off_page_support_rechecked_on_pin(tiny_db, monkeypatch):
+    doc = doc_of("A contract signed under duress can be undone. Harlow v. Benning, 412 Dun. Rep. 3d 218, 221.")
+    item = find_items(doc, tiny_db)[0]
+    as_of = "2020-01-01"
+    findings = {item.key: run_checks(item, tiny_db, as_of)}
+    first_support = "the right to terminate the lease for that breach"
+    pinned_support = "A contract signed under economic duress is voidable, not void."
+    prompts = []
+
+    def call(prompt):
+        prompts.append(prompt)
+        support = first_support if len(prompts) == 1 else pinned_support
+        return (SimpleNamespace(verdict="VERIFIED", error_type=None, support_quote=support,
+                                confidence=0.95, reason="supported"), (8, 4))
+
+    monkeypatch.setattr(config, "JUDGE_MODE", "real")
+    monkeypatch.setattr(judge, "_call_with_retry", call)
+    stats = {}
+    result = judge.judge_items([item], findings, tiny_db, as_of, time.monotonic() + 20, stats)
+    assert result[item.key].support_quote == pinned_support
+    assert "PINPOINT RECHECK" in prompts[1]
+    assert '<ruling page="221"' in prompts[1]
+    assert '<ruling page="219"' not in prompts[1]
+    assert stats["llm_calls"] == 2 and stats["pin_rechecks"] == 1
+
+
+def test_prompt_names_parallel_reporter_and_separate_page_map(tiny_db):
+    doc = doc_of("The landlord waives termination. Harlow v. Benning, 112 Dun. App. 119, 120.")
+    item = find_items(doc, tiny_db)[0]
+    as_of = "2025-02-14"
+    prompt = judge.build_prompt(item, run_checks(item, tiny_db, as_of), tiny_db, as_of)
+    assert "REGISTERED CITATIONS FOR THIS CASE: 412 Dun. Rep. 3d 218, 112 Dun. App. 119" in prompt
+    assert "RULING TEXT PAGE MAP: 412 Dun. Rep. 3d 218, pages 218-221" in prompt
+    assert "pin: [120] (parallel reporter, no page map)" in prompt
+    assert '<later_ruling candidate="1" decided="2025-02-14">' in prompt
+
+
 def test_parse_judgement_reads_plain_json():
     """The judge answers in plain JSON (no structured-output tool call, which would count as a
     non-Gateway tool call for the Architecture score). Small slips are tidied; bad replies raise."""
@@ -249,3 +286,170 @@ def test_big_ruling_gets_three_closest_passages_short_one_two():
     assert judge._n_max("x" * (config.BIG_RULING_CHARS + 1)) == 5
     assert judge._n_overlap("x" * 2_700) == config.OVERLAP_PASSAGES == 2
     assert judge._n_max("x" * 2_700) == config.MAX_PASSAGES == 3
+
+
+def test_optional_fields_do_not_discard_a_valid_verdict():
+    reply = ('Here is the answer: {"verdict":"VERIFIED","error_type":"unsupported",'
+             '"confidence":"95%","support_quote":{"unexpected":"data"},'
+             '"overruling_candidate":"N/A","reason":null} extra context {unrelated}')
+    parsed = judge.parse_judgement(reply)
+    assert (parsed.verdict, parsed.confidence, parsed.error_type) == ("VERIFIED", 0.95, None)
+    assert (parsed.overruling_candidate, parsed.support_quote, parsed.reason) == (None, None, "")
+
+
+def test_parse_overruling_candidate_keeps_verbatim_support_as_fallback():
+    for selector, expected in [('"candidate #2"', 2), ('"N/A"', None), ('true', None), ('0', None)]:
+        reply = ('{"verdict":"flagged","error_type":"overruled","confidence":0.95,'
+                 '"support_quote":"The earlier rule is overruled.",'
+                 f'"overruling_candidate":{selector}' + '}')
+        parsed = judge.parse_judgement(reply)
+        assert parsed.overruling_candidate == expected
+        assert parsed.support_quote == "The earlier rule is overruled."
+
+
+def test_rejected_judge_replies_are_reported_and_counted(tiny_db, monkeypatch, caplog):
+    calls = []
+
+    class FakeAgent:
+        def __call__(self, prompt):
+            calls.append(prompt)
+            return '{"verdict":"VERIFIED","confidence":"private reply content"}'
+
+    items, findings = setup(tiny_db)
+    monkeypatch.setattr(config, "JUDGE_MODE", "real")
+    monkeypatch.setattr(judge, "_new_agent", lambda *a, **k: FakeAgent())
+    monkeypatch.setattr(judge, "_usage", lambda _: (150, 40))
+    stats = {}
+    result = judge.judge_items(items, findings, tiny_db, "2020-01-01", time.monotonic() + 20, stats)
+    assert result[items[0].key] is None
+    assert stats["llm_calls"] == stats["judge_reply_failures"] == 1
+    assert (stats["input_tokens"], stats["output_tokens"]) == (150, 40)
+    assert len(calls) == 2 and "Correct these fields: confidence" in calls[-1]
+    assert "confidence" in caplog.text and "private reply content" not in caplog.text
+
+
+def test_short_pinned_opinion_includes_preceding_reasoning(tiny_db, monkeypatch):
+    monkeypatch.setattr(config, "FULL_RULING_CHARS", 6_000)  # the whole-ruling view, when on
+    doc = doc_of("A contract signed under duress can be undone. Harlow v. Benning, 412 Dun. Rep. 3d 218, 221.")
+    item = find_items(doc, tiny_db)[0]
+    findings = run_checks(item, tiny_db, "2020-01-01")
+    prompt = judge.build_prompt(item, findings, tiny_db, "2020-01-01")
+    assert '<ruling page="220" note="reasoning immediately before the cited page">' in prompt
+    recheck = judge.build_prompt(item, findings, tiny_db, "2020-01-01", pin_only=True)
+    assert "reasoning immediately before" not in recheck
+
+
+def test_cached_prompt_tokens_count_as_input():
+    from brief_auditor import judge as judge_mod
+
+    class Metrics:
+        accumulated_usage = {"inputTokens": 2, "outputTokens": 70,
+                             "cacheReadInputTokens": 2000, "cacheWriteInputTokens": 256}
+
+    class Agent:
+        event_loop_metrics = Metrics()
+
+    assert judge_mod._usage(Agent()) == (2258, 70)
+
+
+def _holding_flag_run(tiny_db, monkeypatch, check_reply):
+    """A judge that flags MISREPRESENTED_HOLDING, then the holding check answers check_reply."""
+    class FakeAgent:
+        def __init__(self, system_prompt):
+            self.system_prompt = system_prompt
+
+        def __call__(self, prompt):
+            if self.system_prompt is judge.MRH_CHECK_PROMPT:
+                if check_reply is None:
+                    raise RuntimeError("check failed")
+                return check_reply
+            return ('{"verdict":"FLAGGED","error_type":"MISREPRESENTED_HOLDING","confidence":0.92,'
+                    '"support_quote":"A contract signed under economic duress is voidable","reason":"x"}')
+
+    items, findings = setup(tiny_db)
+    monkeypatch.setattr(config, "JUDGE_MODE", "real")
+    monkeypatch.setattr(config, "MRH_CHECK", True)
+    monkeypatch.setattr(judge, "_new_agent", lambda system_prompt, *a, **k: FakeAgent(system_prompt))
+    monkeypatch.setattr(judge, "_usage", lambda _: (10, 5))
+    stats = {}
+    out = judge.judge_items(items, findings, tiny_db, "2020-01-01", time.monotonic() + 30, stats)
+    return out[items[0].key], stats
+
+
+def test_holding_flag_stands_only_when_the_check_finds_a_contradiction(tiny_db, monkeypatch):
+    kept, stats = _holding_flag_run(tiny_db, monkeypatch,
+                                    '{"decision":"CONTRADICTS","support_quote":null,"confidence":0.9,"reason":"r"}')
+    assert (kept.verdict, kept.error_type) == ("FLAGGED", "MISREPRESENTED_HOLDING")
+    assert stats["mrh_checks"] == 1 and stats["llm_calls"] == 2
+    dropped, stats = _holding_flag_run(tiny_db, monkeypatch,
+                                       '{"decision":"CONSISTENT","support_quote":null,"confidence":0.9,"reason":"r"}')
+    assert dropped.verdict == "CANNOT_VERIFY" and stats["mrh_dropped"] == 1
+
+
+def test_failed_holding_check_keeps_the_flag(tiny_db, monkeypatch):
+    """An error in the check call never changes a verdict by itself."""
+    kept, _ = _holding_flag_run(tiny_db, monkeypatch, None)
+    assert (kept.verdict, kept.error_type) == ("FLAGGED", "MISREPRESENTED_HOLDING")
+
+
+def test_per_use_answers_combine_flag_first_then_all_verified():
+    """Any FLAGGED wins; VERIFIED needs both; otherwise CANNOT_VERIFY (real golden brief 31)."""
+    from brief_auditor.datatypes import Judgement
+    v = Judgement("VERIFIED", None, "q", 0.95, "")
+    cv = Judgement("CANNOT_VERIFY", None, None, 0.65, "")
+    flag = Judgement("FLAGGED", "MISREPRESENTED_HOLDING", "q", 0.9, "")
+    assert judge._combine_uses(v, cv, "whole", "use")[0].verdict == "CANNOT_VERIFY"
+    assert judge._combine_uses(v, flag, "whole", "use") == (flag, "use")
+    assert judge._combine_uses(v, v, "whole", "use")[0].verdict == "VERIFIED"
+    wrong_page = Judgement("FLAGGED", "WRONG_PAGE", "q", 0.9, "")
+    assert judge._combine_uses(wrong_page, flag, "w", "u")[0].error_type == config.ERROR_PRIORITY[
+        min(config.ERROR_PRIORITY.index("WRONG_PAGE"), config.ERROR_PRIORITY.index("MISREPRESENTED_HOLDING"))]
+
+
+def test_only_a_claim_use_beside_an_exact_quote_is_judged_alone(tiny_db):
+    """The claim use gets its own call; a bare repeat cite or an item without an exact quote does not."""
+    t = ("A landlord's acceptance of rent never waives a breach of the lease in any circumstance. "
+         "Harlow v. Benning, 412 Dun. Rep. 3d 218, 220 (2019). Later the court said: “A contract signed "
+         "under economic duress is voidable, not void.” Harlow, 412 Dun. Rep. 3d at 221.")
+    it = find_items(doc_of(t), tiny_db)[0]
+    assert judge._claim_uses(it, run_checks(it, tiny_db, "2020-01-01")) == [1]
+    bare = find_items(doc_of("Harlow v. Benning, 412 Dun. Rep. 3d 218. Harlow, 412 Dun. Rep. 3d at 221."), tiny_db)[0]
+    assert judge._claim_uses(bare, run_checks(bare, tiny_db, "2020-01-01")) == []
+
+
+def test_long_ruling_shows_the_conclusion_closest_to_the_brief(monkeypatch):
+    """A long ruling gets a passage at the court's own conclusion that best fits the brief's
+    claim (stems: "statutory" matches "statute"), real golden brief 26 (411 A.2d 704)."""
+    from brief_auditor.casedb import CaseDB
+    filler = "The parties dispute many facts about the zoning hearing and the notice given. " * 30 + "\n"
+    text = ("*700 OPINION\nWe hold that the council may not act.\n" + filler * 2
+            + "We conclude, therefore, that the protest provision applies. This conclusion follows from basic "
+              "rules of statutory construction: words of a statute are given their ordinary meaning.\n" + filler * 2)
+    db = CaseDB([{"case_id": "c", "case_name": "Levin v. Parsippany", "citations": ["411 A.2d 704"],
+                  "court": "Supreme Court", "date_filed": "1980-01-01", "text_status": "available", "text": text}])
+    brief = ("The lower court read the statute to require a showing of actual harm before a statutory "
+             "objector is aggrieved. See Levin v. Parsippany, 411 A.2d 704 (1980).")
+    it = find_items(doc_of(brief), db)[0]
+    parts = judge._passages(it, run_checks(it, db, "2020-01-01"), db, conclusion=True)
+    assert any(label == "the court's own conclusion" and "ordinary meaning" in text[a:b] for label, a, b in parts)
+    assert not any(label == "the court's own conclusion" for label, _, _ in judge._passages(it, run_checks(it, db, "2020-01-01"), db))
+
+
+def test_every_cannot_verify_is_escalated(tiny_db, monkeypatch):
+    """An abstain at 0.70 (not below ESCALATE_BELOW) still goes to the stronger model."""
+    calls = []
+
+    class FakeAgent:
+        def __call__(self, prompt):
+            calls.append(prompt)
+            return '{"verdict":"CANNOT_VERIFY","error_type":null,"confidence":0.7,"support_quote":null,"reason":"x"}'
+
+    items, findings = setup(tiny_db)
+    monkeypatch.setattr(config, "JUDGE_MODE", "real")
+    monkeypatch.setattr(config, "ESCALATE_MODEL_ID", "stronger-model")
+    monkeypatch.setattr(config, "ESCALATE_CANNOT_VERIFY", True)
+    monkeypatch.setattr(judge, "_new_agent", lambda *a, **k: FakeAgent())
+    monkeypatch.setattr(judge, "_usage", lambda _: (1, 1))
+    stats = {}
+    judge.judge_items(items, findings, tiny_db, "2020-01-01", time.monotonic() + 60, stats)
+    assert stats.get("escalations") == 1 and len(calls) == 2

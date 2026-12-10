@@ -1,5 +1,11 @@
 # Brief Auditor golden set
 
+The separate real-brief golden set replays the original PDFs in `real-tests/`.
+Its local instructions are in `tests/golden/real/README.md`. Use
+`python3 tests/golden/check.py --set real validate` to check the fixtures.
+
+## Authored briefs
+
 The 20 local jobs use 15 newly written appellate brief excerpts and the existing 476-ruling exam database in `practice/brief-auditor/case-database/cases.jsonl`. The practice README identifies that file as the database used by the exam. The earlier workshop snapshot lists 462 rulings. The new briefs and labels are local regression fixtures. The organizers retain the exam briefs and answers.
 
 The fixtures cover all six error types plus verified citations and unavailable opinions. They include a full-page scan, a raster inset beside selectable text, footnotes, visible edits, invisible text, a mismatched hyperlink, public federal reporters, split citations, parallel and short-form citations, and a repeated citation whose later use misquotes the opinion. Three overruling relationships exercise the date boundary. A separate brief cites the part of a holding left in force after partial overruling.

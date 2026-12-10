@@ -28,7 +28,7 @@ import threading
 import urllib.request
 from pathlib import Path
 
-from . import config
+from . import config, overruling
 from .textnorm import Sentences, norm_gate, norm_with_map
 
 log = logging.getLogger(__name__)
@@ -121,6 +121,17 @@ def build_cite_regex(reporters) -> re.Pattern:
     return re.compile(rf"(?<![\w.§])(\d{{1,4}})\s+({rep})\s+(\d{{1,7}})(?![\d\w])")
 
 
+def _caption_pattern(name: str) -> re.Pattern | None:
+    """Match a caption's literal words while allowing reporter typography and wraps."""
+    words = re.findall(r"[^\W_]+(?:['’][^\W_]+)*|&", name)
+    if not words or not re.search(r"\bv(?:s)?\.?\s", name, re.I):
+        return None
+    parts = [r"(?:&|and)" if w == "&" else "['’]?".join(map(re.escape, re.split("['’]", w)))
+             for w in words]
+    join = r"(?:[,.:'’]*[ \t\r\n]+|[.\-–—]\s*)"
+    return re.compile(r"(?<!\w)(" + join.join(parts) + r"\.?)(?=[\s,;:(]*$)", re.I)
+
+
 # ------------------------------------------------------------------ the database
 class CaseDB:
     """The case database in memory, with its indexes and per-ruling caches.
@@ -133,7 +144,8 @@ class CaseDB:
     Why: the database is about 9 MB; keeping it in memory makes lookups instant (Speed).
     """
 
-    def __init__(self, records: list[dict]):
+    def __init__(self, records: list[dict], *,
+                 cases_path: Path | None = None, scope_path: Path | None = None):
         """Index every record by every one of its citations.
 
         Takes the parsed JSON records. Never raises on bad data: a citation that cannot
@@ -146,9 +158,11 @@ class CaseDB:
         self.index: dict[tuple[int, str, int], str] = {}
         # Reporter names as printed in the database, used to build the citation regex.
         self.reporters: set[str] = set()
+        self.caption_index: dict[tuple[int, str, int], re.Pattern] = {}
         # Data problems found while loading (for debugging, never fatal).
         self.problems: list[str] = []
         for r in records:
+            caption = _caption_pattern(r.get("case_name") or "")
             for c in r.get("citations") or []:
                 p = parse_cite(c)
                 if not p:
@@ -159,6 +173,8 @@ class CaseDB:
                     self.problems.append(f"{c!r} in {self.index[key]} and {r['case_id']}")
                 # setdefault: if two records claim one citation, the first one wins.
                 self.index.setdefault(key, r["case_id"])
+                if caption and self.index[key] == r["case_id"]:
+                    self.caption_index.setdefault(key, caption)
                 self.reporters.add(p[1])
         # Database reporters plus a fallback list, so common reporters are always found.
         self.cite_regex = build_cite_regex(self.reporters | set(config.REPORTERS_FALLBACK))
@@ -170,10 +186,17 @@ class CaseDB:
         self._norm: dict[str, tuple[str, list[int]]] = {}
         self._opinions: dict[str, list[tuple[int, int, str]]] = {}
         self._marker_cites: dict[str, str] = {}
+        self._parallel_pages: dict[tuple[str, str], dict[int, tuple[int, int]]] = {}
         # Built once here, so every request only filters it by its own as_of date.
         # The overruled index: {overruled case_id: [edge, ...]}, every list sorted by date.
         # overrule_map is the same object (kept for older callers).
-        self.overruled_index = self.overrule_map = build_overrule_map(self)
+        index = None
+        if cases_path and scope_path:
+            try:
+                index = overruling.read_index(self, scope_path, cases_path)
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                log.warning("overruling index rejected (%s); using the source rulings", type(exc).__name__)
+        self.overruled_index = self.overrule_map = build_overrule_map(self) if index is None else index
         # The sorted dates of each list, so "as of" is a binary search (see overruled_as_of).
         self._overrule_dates = {cid: [e["by_date"] for e in edges]
                                 for cid, edges in self.overruled_index.items()}
@@ -210,6 +233,47 @@ class CaseDB:
         """
         p = parse_cite(self.marker_cite(rec))
         return bool(p) and norm_reporter(p[1]) == norm_reporter(reporter)
+
+    def parallel_page_spans(self, rec: dict, reporter: str) -> dict[int, tuple[int, int]]:
+        """Return reviewed page offsets for a registered parallel citation, if supplied.
+
+        A record can supply verified_page_spans keyed by full citation, then by page.
+        Values are [start, end] offsets into the same ruling text. Incomplete maps are
+        allowed, and malformed or overlapping maps are ignored.
+        """
+        cache_key = rec["case_id"], norm_reporter(reporter)
+        if cache_key not in self._parallel_pages:
+            spans = {}
+            maps = rec.get("verified_page_spans")
+            for cite in rec.get("citations") or ():
+                parsed = parse_cite(cite)
+                if not parsed or norm_reporter(parsed[1]) != cache_key[1] or not isinstance(maps, dict):
+                    continue
+                pages = maps.get(cite)
+                if not isinstance(pages, dict):
+                    continue
+                try:
+                    rows = sorted((int(page), tuple(bounds)) for page, bounds in pages.items())
+                    previous_end = 0
+                    for page, (start, end) in rows:
+                        if (page < parsed[2] or page in spans or type(start) is not int or type(end) is not int
+                                or not previous_end <= start < end <= len(rec.get("text") or "")):
+                            raise ValueError("invalid page bounds")
+                        spans[page] = start, end
+                        previous_end = end
+                except (TypeError, ValueError):
+                    spans = {}
+                break
+            self._parallel_pages[cache_key] = spans
+        return self._parallel_pages[cache_key]
+
+    def pin_span(self, rec: dict, reporter: str, page: int) -> tuple[int, int] | None:
+        if self.is_primary_reporter(rec, reporter) and self.pages_known(rec):
+            return self.page_span(rec, page)
+        return self.parallel_page_spans(rec, reporter).get(page)
+
+    def pin_spans(self, rec: dict, reporter: str, pins: list[int]) -> list[tuple[int, int]]:
+        return [span for pin in pins if (span := self.pin_span(rec, reporter, pin))]
 
     def marker_cite(self, rec: dict) -> str:
         """The citation whose page numbers the `*NNN` marks in the text count (cached).
@@ -455,8 +519,7 @@ class CaseDB:
         The edge must be decided on or before `as_of`. Weak hints and "other grounds" edges
         never make this True (they only inform the judge).
         """
-        return any(not e["weak"] and not e["other_grounds"] and not e.get("partial")
-                   for e in self.overruled_as_of(case_id, as_of))
+        return any(e["scope"] == "full" for e in self.overruled_as_of(case_id, as_of))
 
     def overrule_report(self) -> list[dict]:
         """One row per edge for humans, sorted by date (used by tools/build_overrule_map.py).
@@ -474,7 +537,7 @@ class CaseDB:
                     "overruled_citations": list(old.get("citations") or []),
                     "by_case_id": e["by_case_id"], "by_name": by.get("case_name"),
                     "date": e["by_date"], "tier": "weak" if e["weak"] else "strong",
-                    "other_grounds": e["other_grounds"], "partial": e.get("partial", False),
+                    "other_grounds": e["other_grounds"], "partial": e.get("partial", False), "scope": e["scope"],
                     "sentence": " ".join(by["text"][e["sentence_start"]:e["sentence_end"]].split())[:160]})
         rows.sort(key=lambda r: (r["date"], r["overruled_case_id"], r["by_case_id"]))
         return rows
@@ -602,11 +665,11 @@ def build_overrule_map(db: CaseDB) -> dict[str, list[dict]]:
                 # a wrong match, so it is dropped.
                 if db.by_id[cid].get("date_filed", "") >= r.get("date_filed", ""):
                     continue
-                out.setdefault(cid, []).append({
-                    "by_case_id": r["case_id"], "by_date": r.get("date_filed", ""),
-                    "sentence_start": s, "sentence_end": e, "phrase": phrase,
-                    "other_grounds": og, "partial": partial, "weak": weak,
-                    "scope_end": scope_end, "left_in_force": left_in_force})
+                edge = {"by_case_id": r["case_id"], "by_date": r.get("date_filed", ""),
+                        "sentence_start": s, "sentence_end": e, "phrase": phrase,
+                        "other_grounds": og, "partial": partial, "weak": weak,
+                        "scope_end": scope_end, "left_in_force": left_in_force}
+                out.setdefault(cid, []).append(overruling.describe_edge(db, db.by_id[cid], r, edge))
     for cid, edges in out.items():
         # A weak edge is redundant when the same ruling also has a strong edge to the same case.
         strong_by = {e["by_case_id"] for e in edges if not e["weak"]}
@@ -776,7 +839,13 @@ def get_db() -> CaseDB:
                         records = [json.loads(l) for l in resp.read().decode("utf-8").splitlines() if l.strip()]
                 else:
                     raise FileNotFoundError("no cases.jsonl: set CASES_PATH or CASES_URL")
-                _DB = CaseDB(records)
+                configured_scope = os.environ.get("OVERRULE_INDEX_PATH")
+                scope_path = None
+                if configured_scope:
+                    scope_path = Path(configured_scope)
+                elif path and path.with_name("overrule_index.json").is_file():
+                    scope_path = path.with_name("overrule_index.json")
+                _DB = CaseDB(records, cases_path=path, scope_path=scope_path)
                 log.info("case db: %d records, %d citation keys, %d reporters",
                          len(records), len(_DB.index), len(_DB.reporters))
     return _DB

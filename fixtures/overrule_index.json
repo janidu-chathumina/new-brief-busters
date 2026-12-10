@@ -1,0 +1,746 @@
+{
+  "version": 1,
+  "cases_sha256": "80e92980e7e026fa182a42b1793326603243361f0417e211b1ab9cb99ab69ec3",
+  "relationships": [
+    {
+      "by_case_id": "us-public-loper",
+      "by_date": "2024-06-28",
+      "sentence_start": 740,
+      "sentence_end": 977,
+      "phrase": "overrule",
+      "other_grounds": false,
+      "partial": false,
+      "weak": false,
+      "overruled_case_id": "us-public-chevron",
+      "scope": "uncertain",
+      "displaced_rules": [],
+      "preserved_rules": [],
+      "evidence": {
+        "case_id": "us-public-loper",
+        "start": 740,
+        "end": 977,
+        "text": "Argued January 17, 2024—Decided June 28, 2024* The Court granted certiorari in these cases limited to the question whether Chevron U. S. A. Inc. v. Natural Resources Defense Council, Inc., 467 U. S. 837, should be overruled or clarified."
+      }
+    },
+    {
+      "by_case_id": "us-public-loper",
+      "by_date": "2024-06-28",
+      "sentence_start": 1549,
+      "sentence_end": 1839,
+      "phrase": "overrule",
+      "other_grounds": false,
+      "partial": false,
+      "weak": false,
+      "overruled_case_id": "us-public-chevron",
+      "scope": "uncertain",
+      "displaced_rules": [],
+      "preserved_rules": [],
+      "evidence": {
+        "case_id": "us-public-loper",
+        "start": 1549,
+        "end": 1839,
+        "text": "Held: The Administrative Procedure Act requires courts to exercise their independent judgment in deciding whether an agency has acted within its statutory authority, and courts may not defer to an agency interpretation of the law simply because a statute is ambiguous; Chevron is overruled."
+      }
+    },
+    {
+      "by_case_id": "us-public-loper",
+      "by_date": "2024-06-28",
+      "sentence_start": 22957,
+      "sentence_end": 23026,
+      "phrase": "overrule",
+      "other_grounds": false,
+      "partial": false,
+      "weak": false,
+      "overruled_case_id": "us-public-chevron",
+      "scope": "uncertain",
+      "displaced_rules": [],
+      "preserved_rules": [],
+      "evidence": {
+        "case_id": "us-public-loper",
+        "start": 22957,
+        "end": 23026,
+        "text": "In these cases we consider whether that doctrine should be overruled."
+      }
+    },
+    {
+      "by_case_id": "us-public-loper",
+      "by_date": "2024-06-28",
+      "sentence_start": 32856,
+      "sentence_end": 32966,
+      "phrase": "overrule",
+      "other_grounds": false,
+      "partial": false,
+      "weak": false,
+      "overruled_case_id": "us-public-chevron",
+      "scope": "uncertain",
+      "displaced_rules": [],
+      "preserved_rules": [],
+      "evidence": {
+        "case_id": "us-public-loper",
+        "start": 32856,
+        "end": 32966,
+        "text": "We granted certiorari in both cases, limited to the question whether Chevron should be overruled or clarified."
+      }
+    },
+    {
+      "by_case_id": "us-public-loper",
+      "by_date": "2024-06-28",
+      "sentence_start": 92529,
+      "sentence_end": 92550,
+      "phrase": "overrule",
+      "other_grounds": false,
+      "partial": false,
+      "weak": false,
+      "overruled_case_id": "us-public-chevron",
+      "scope": "full",
+      "displaced_rules": [],
+      "preserved_rules": [],
+      "evidence": {
+        "case_id": "us-public-loper",
+        "start": 92529,
+        "end": 92550,
+        "text": "Chevron is overruled."
+      }
+    },
+    {
+      "by_case_id": "us-public-loper",
+      "by_date": "2024-06-28",
+      "sentence_start": 93874,
+      "sentence_end": 94059,
+      "phrase": "overrule",
+      "other_grounds": false,
+      "partial": false,
+      "weak": false,
+      "overruled_case_id": "us-public-chevron",
+      "scope": "uncertain",
+      "displaced_rules": [],
+      "preserved_rules": [],
+      "evidence": {
+        "case_id": "us-public-loper",
+        "start": 93874,
+        "end": 94059,
+        "text": "I join the Court’s opinion in full because it correctly concludes that Chevron U. S. A. Inc. v. Natural Resources Defense Council, Inc., 467 U. S. 837 (1984), must finally be overruled."
+      }
+    },
+    {
+      "by_case_id": "us-public-loper",
+      "by_date": "2024-06-28",
+      "sentence_start": 232208,
+      "sentence_end": 232419,
+      "phrase": "overrule",
+      "other_grounds": false,
+      "partial": false,
+      "weak": false,
+      "overruled_case_id": "us-public-chevron",
+      "scope": "uncertain",
+      "displaced_rules": [],
+      "preserved_rules": [],
+      "evidence": {
+        "case_id": "us-public-loper",
+        "start": 232208,
+        "end": 232419,
+        "text": "The majority tries to alleviate concerns about a piece of that problem: It states that judicial decisions that have upheld agency action as reasonable under Chevron should not be overruled on that account alone."
+      }
+    },
+    {
+      "by_case_id": "dn-syn-0261",
+      "by_date": "2024-12-04",
+      "sentence_start": 10218,
+      "sentence_end": 10306,
+      "phrase": "overrule",
+      "other_grounds": false,
+      "partial": false,
+      "weak": false,
+      "overruled_case_id": "dn-syn-0260",
+      "scope": "partial",
+      "displaced_rules": [
+        {
+          "case_id": "dn-syn-0260",
+          "start": 3120,
+          "end": 3204,
+          "text": "A recognizable file name alone establishes authenticity for exported system records."
+        }
+      ],
+      "preserved_rules": [
+        {
+          "case_id": "dn-syn-0261",
+          "start": 10405,
+          "end": 10475,
+          "text": "We leave its separate rule concerning the scope of relief undisturbed."
+        },
+        {
+          "case_id": "dn-syn-0260",
+          "start": 4550,
+          "end": 4632,
+          "text": "A stipulation to authenticity does not concede the truth of an exhibit’s contents."
+        }
+      ],
+      "evidence": {
+        "case_id": "dn-syn-0261",
+        "start": 10218,
+        "end": 10475,
+        "text": "We overrule Lane v. Coastal Trust Co., 417 Dun. Rep. 3d 50, on the point addressed here. A recognizable file name alone does not establish that an export came from the identified system. We leave its separate rule concerning the scope of relief undisturbed."
+      }
+    },
+    {
+      "by_case_id": "dn-syn-0229",
+      "by_date": "2025-03-20",
+      "sentence_start": 4638,
+      "sentence_end": 4721,
+      "phrase": "overrule",
+      "other_grounds": false,
+      "partial": false,
+      "weak": false,
+      "overruled_case_id": "dn-syn-0228",
+      "scope": "partial",
+      "displaced_rules": [
+        {
+          "case_id": "dn-syn-0228",
+          "start": 10265,
+          "end": 10356,
+          "text": "A claims-made policy requires the original demand letter in every case of timely reporting."
+        }
+      ],
+      "preserved_rules": [
+        {
+          "case_id": "dn-syn-0229",
+          "start": 4815,
+          "end": 4885,
+          "text": "We leave its separate rule concerning the scope of relief undisturbed."
+        },
+        {
+          "case_id": "dn-syn-0228",
+          "start": 11424,
+          "end": 11517,
+          "text": "The notice provision and the separate duty-to-cooperate provision present distinct questions."
+        }
+      ],
+      "evidence": {
+        "case_id": "dn-syn-0229",
+        "start": 4638,
+        "end": 4885,
+        "text": "We overrule Bly v. Town of Tern, 412 Dun. Rep. 3d 435, on the point addressed here. A policy that calls only for notice does not universally require the original demand letter. We leave its separate rule concerning the scope of relief undisturbed."
+      }
+    },
+    {
+      "by_case_id": "dn-syn-0357",
+      "by_date": "2025-04-11",
+      "sentence_start": 10363,
+      "sentence_end": 10457,
+      "phrase": "overrule",
+      "other_grounds": false,
+      "partial": false,
+      "weak": false,
+      "overruled_case_id": "dn-syn-0356",
+      "scope": "partial",
+      "displaced_rules": [
+        {
+          "case_id": "dn-syn-0356",
+          "start": 10406,
+          "end": 10507,
+          "text": "Any written zoning certificate fixes the permitted use regardless of reservations in the certificate."
+        }
+      ],
+      "preserved_rules": [
+        {
+          "case_id": "dn-syn-0357",
+          "start": 10548,
+          "end": 10618,
+          "text": "We leave its separate rule concerning the scope of relief undisturbed."
+        },
+        {
+          "case_id": "dn-syn-0356",
+          "start": 11521,
+          "end": 11615,
+          "text": "Vesting does not foreclose enforcement of a later fire code governing methods of construction."
+        }
+      ],
+      "evidence": {
+        "case_id": "dn-syn-0357",
+        "start": 10363,
+        "end": 10618,
+        "text": "We overrule Neal v. Old Quarry Cooperative, 430 Dun. Rep. 3d 698, on the point addressed here. A certificate that reserves substantive review does not establish vested rights to build. We leave its separate rule concerning the scope of relief undisturbed."
+      }
+    },
+    {
+      "by_case_id": "dn-syn-0197",
+      "by_date": "2025-09-09",
+      "sentence_start": 3306,
+      "sentence_end": 3405,
+      "phrase": "overrule",
+      "other_grounds": false,
+      "partial": false,
+      "weak": false,
+      "overruled_case_id": "dn-syn-0196",
+      "scope": "partial",
+      "displaced_rules": [
+        {
+          "case_id": "dn-syn-0196",
+          "start": 4618,
+          "end": 4721,
+          "text": "Evidence of value based on any physically feasible future use is admissible without further foundation."
+        }
+      ],
+      "preserved_rules": [
+        {
+          "case_id": "dn-syn-0197",
+          "start": 3501,
+          "end": 3571,
+          "text": "We leave its separate rule concerning the scope of relief undisturbed."
+        },
+        {
+          "case_id": "dn-syn-0196",
+          "start": 6176,
+          "end": 6276,
+          "text": "A landowner may seek remainder damages when the award separately identifies the land actually taken."
+        }
+      ],
+      "evidence": {
+        "case_id": "dn-syn-0197",
+        "start": 3306,
+        "end": 3571,
+        "text": "We overrule Pritchard v. Cedar River Management, 407 Dun. Rep. 3d 800, on the point addressed here. A physically feasible use must also be reasonably probable before it can affect the valuation. We leave its separate rule concerning the scope of relief undisturbed."
+      }
+    },
+    {
+      "by_case_id": "dn-syn-0421",
+      "by_date": "2025-10-03",
+      "sentence_start": 6504,
+      "sentence_end": 6598,
+      "phrase": "overrule",
+      "other_grounds": false,
+      "partial": false,
+      "weak": false,
+      "overruled_case_id": "dn-syn-0420",
+      "scope": "partial",
+      "displaced_rules": [
+        {
+          "case_id": "dn-syn-0420",
+          "start": 7836,
+          "end": 7914,
+          "text": "The right to inspect completed work conclusively establishes retained control."
+        }
+      ],
+      "preserved_rules": [
+        {
+          "case_id": "dn-syn-0421",
+          "start": 6691,
+          "end": 6761,
+          "text": "We leave its separate rule concerning the scope of relief undisturbed."
+        },
+        {
+          "case_id": "dn-syn-0420",
+          "start": 10288,
+          "end": 10371,
+          "text": "Contractual indemnity presents a question distinct from retained-control liability."
+        }
+      ],
+      "evidence": {
+        "case_id": "dn-syn-0421",
+        "start": 6504,
+        "end": 6761,
+        "text": "We overrule Howell v. Juniper Lane Council, 439 Dun. Rep. 3d 797, on the point addressed here. Inspection of completed work does not by itself establish authority over operative methods. We leave its separate rule concerning the scope of relief undisturbed."
+      }
+    },
+    {
+      "by_case_id": "dn-syn-0005",
+      "by_date": "2025-10-17",
+      "sentence_start": 3273,
+      "sentence_end": 3368,
+      "phrase": "overrule",
+      "other_grounds": false,
+      "partial": false,
+      "weak": false,
+      "overruled_case_id": "dn-syn-0004",
+      "scope": "partial",
+      "displaced_rules": [
+        {
+          "case_id": "dn-syn-0004",
+          "start": 10333,
+          "end": 10424,
+          "text": "A failed electronic transmission begins the appeal period if the clerk records the attempt."
+        }
+      ],
+      "preserved_rules": [
+        {
+          "case_id": "dn-syn-0005",
+          "start": 3488,
+          "end": 3558,
+          "text": "We leave its separate rule concerning the scope of relief undisturbed."
+        },
+        {
+          "case_id": "dn-syn-0004",
+          "start": 11328,
+          "end": 11428,
+          "text": "A party may prove the date of actual receipt with an authenticated copy of the clerk’s delivery log."
+        }
+      ],
+      "evidence": {
+        "case_id": "dn-syn-0005",
+        "start": 3273,
+        "end": 3558,
+        "text": "We overrule Knapp v. Greybank Services, LLC, 380 Dun. Rep. 3d 432, on the point addressed here. A failed electronic transmission does not begin the appeal period when the clerk receives an immediate failure notice. We leave its separate rule concerning the scope of relief undisturbed."
+      }
+    },
+    {
+      "by_case_id": "dn-syn-0133",
+      "by_date": "2025-11-07",
+      "sentence_start": 4521,
+      "sentence_end": 4613,
+      "phrase": "overrule",
+      "other_grounds": false,
+      "partial": false,
+      "weak": false,
+      "overruled_case_id": "dn-syn-0132",
+      "scope": "partial",
+      "displaced_rules": [
+        {
+          "case_id": "dn-syn-0132",
+          "start": 10325,
+          "end": 10413,
+          "text": "Unidentified worksheets in the agency file may substitute for findings in a final order."
+        }
+      ],
+      "preserved_rules": [
+        {
+          "case_id": "dn-syn-0133",
+          "start": 4703,
+          "end": 4773,
+          "text": "We leave its separate rule concerning the scope of relief undisturbed."
+        },
+        {
+          "case_id": "dn-syn-0132",
+          "start": 11369,
+          "end": 11480,
+          "text": "The agency may reconsider the application on the existing record if the parties can address the disputed issue."
+        }
+      ],
+      "evidence": {
+        "case_id": "dn-syn-0133",
+        "start": 4521,
+        "end": 4773,
+        "text": "We overrule Wilkes v. Flintlock Partners, 398 Dun. Rep. 3d 686, on the point addressed here. A reviewing court may not rely on worksheets the final order does not identify or adopt. We leave its separate rule concerning the scope of relief undisturbed."
+      }
+    },
+    {
+      "by_case_id": "dn-syn-0325",
+      "by_date": "2025-11-18",
+      "sentence_start": 10312,
+      "sentence_end": 10400,
+      "phrase": "overrule",
+      "other_grounds": false,
+      "partial": false,
+      "weak": false,
+      "overruled_case_id": "dn-syn-0324",
+      "scope": "partial",
+      "displaced_rules": [
+        {
+          "case_id": "dn-syn-0324",
+          "start": 6506,
+          "end": 6585,
+          "text": "A general conveyance of assets defeats every written restriction on assignment."
+        }
+      ],
+      "preserved_rules": [
+        {
+          "case_id": "dn-syn-0325",
+          "start": 10493,
+          "end": 10563,
+          "text": "We leave its separate rule concerning the scope of relief undisturbed."
+        },
+        {
+          "case_id": "dn-syn-0324",
+          "start": 7942,
+          "end": 8022,
+          "text": "The parties may ratify a prior assignment through a separate written instrument."
+        }
+      ],
+      "evidence": {
+        "case_id": "dn-syn-0325",
+        "start": 10312,
+        "end": 10563,
+        "text": "We overrule Egan v. Northhaven Board, 426 Dun. Rep. 3d 210, on the point addressed here. A general asset conveyance does not extinguish a written consent-to-assignment requirement. We leave its separate rule concerning the scope of relief undisturbed."
+      }
+    },
+    {
+      "by_case_id": "dn-syn-0101",
+      "by_date": "2025-12-05",
+      "sentence_start": 10344,
+      "sentence_end": 10430,
+      "phrase": "overrule",
+      "other_grounds": false,
+      "partial": false,
+      "weak": false,
+      "overruled_case_id": "dn-syn-0100",
+      "scope": "partial",
+      "displaced_rules": [
+        {
+          "case_id": "dn-syn-0100",
+          "start": 4527,
+          "end": 4610,
+          "text": "A party had no duty to suspend automatic log rotation until a complaint was served."
+        }
+      ],
+      "preserved_rules": [
+        {
+          "case_id": "dn-syn-0101",
+          "start": 10535,
+          "end": 10605,
+          "text": "We leave its separate rule concerning the scope of relief undisturbed."
+        },
+        {
+          "case_id": "dn-syn-0100",
+          "start": 6078,
+          "end": 6174,
+          "text": "Sources that merely overlap in time do not constitute a complete substitute for missing records."
+        }
+      ],
+      "evidence": {
+        "case_id": "dn-syn-0101",
+        "start": 10344,
+        "end": 10605,
+        "text": "We overrule Monroe v. Briar County, 394 Dun. Rep. 3d 186, on the point addressed here. Service of a complaint is not required when a specific notice makes the need for preservation apparent. We leave its separate rule concerning the scope of relief undisturbed."
+      }
+    },
+    {
+      "by_case_id": "dn-syn-0037",
+      "by_date": "2025-12-12",
+      "sentence_start": 7798,
+      "sentence_end": 7885,
+      "phrase": "overrule",
+      "other_grounds": false,
+      "partial": false,
+      "weak": false,
+      "overruled_case_id": "dn-syn-0036",
+      "scope": "partial",
+      "displaced_rules": [
+        {
+          "case_id": "dn-syn-0036",
+          "start": 6449,
+          "end": 6539,
+          "text": "A contracting party must pay a disputed surcharge in full before invoking an audit clause."
+        }
+      ],
+      "preserved_rules": [
+        {
+          "case_id": "dn-syn-0037",
+          "start": 7974,
+          "end": 8044,
+          "text": "We leave its separate rule concerning the scope of relief undisturbed."
+        },
+        {
+          "case_id": "dn-syn-0036",
+          "start": 7987,
+          "end": 8068,
+          "text": "Confidential price terms may be disclosed within an appropriate protective order."
+        }
+      ],
+      "evidence": {
+        "case_id": "dn-syn-0037",
+        "start": 7798,
+        "end": 8044,
+        "text": "We overrule Sloane v. Orchard Mutual, 385 Dun. Rep. 3d 41, on the point addressed here. Payment of a genuinely disputed surcharge is not a prerequisite to a contractual audit. We leave its separate rule concerning the scope of relief undisturbed."
+      }
+    },
+    {
+      "by_case_id": "dn-syn-0165",
+      "by_date": "2026-01-13",
+      "sentence_start": 6399,
+      "sentence_end": 6492,
+      "phrase": "overrule",
+      "other_grounds": false,
+      "partial": false,
+      "weak": false,
+      "overruled_case_id": "dn-syn-0164",
+      "scope": "partial",
+      "displaced_rules": [
+        {
+          "case_id": "dn-syn-0164",
+          "start": 7811,
+          "end": 7897,
+          "text": "Consulting expert charges are taxable in every case terminated by voluntary dismissal."
+        }
+      ],
+      "preserved_rules": [
+        {
+          "case_id": "dn-syn-0165",
+          "start": 6581,
+          "end": 6651,
+          "text": "We leave its separate rule concerning the scope of relief undisturbed."
+        },
+        {
+          "case_id": "dn-syn-0164",
+          "start": 10320,
+          "end": 10411,
+          "text": "The clerk must give the opposing party an opportunity to object to each disputed cost item."
+        }
+      ],
+      "evidence": {
+        "case_id": "dn-syn-0165",
+        "start": 6399,
+        "end": 6651,
+        "text": "We overrule Harker v. Sterling Associates, 403 Dun. Rep. 3d 336, on the point addressed here. Voluntary dismissal by itself does not authorize an award of consulting expert charges. We leave its separate rule concerning the scope of relief undisturbed."
+      }
+    },
+    {
+      "by_case_id": "dn-syn-0453",
+      "by_date": "2026-01-20",
+      "sentence_start": 6526,
+      "sentence_end": 6616,
+      "phrase": "overrule",
+      "other_grounds": false,
+      "partial": false,
+      "weak": false,
+      "overruled_case_id": "dn-syn-0452",
+      "scope": "partial",
+      "displaced_rules": [
+        {
+          "case_id": "dn-syn-0452",
+          "start": 7839,
+          "end": 7921,
+          "text": "Interest on restitution always begins on the day the defendant receives the funds."
+        }
+      ],
+      "preserved_rules": [
+        {
+          "case_id": "dn-syn-0453",
+          "start": 6710,
+          "end": 6780,
+          "text": "We leave its separate rule concerning the scope of relief undisturbed."
+        },
+        {
+          "case_id": "dn-syn-0452",
+          "start": 10397,
+          "end": 10473,
+          "text": "Partial payments reduce the principal on which interest continues to accrue."
+        }
+      ],
+      "evidence": {
+        "case_id": "dn-syn-0453",
+        "start": 6526,
+        "end": 6780,
+        "text": "We overrule Rivas v. New Cross Council, 444 Dun. Rep. 3d 461, on the point addressed here. Receipt alone does not begin interest on an amount that is not yet reasonably ascertainable. We leave its separate rule concerning the scope of relief undisturbed."
+      }
+    },
+    {
+      "by_case_id": "dn-syn-0069",
+      "by_date": "2026-02-20",
+      "sentence_start": 3221,
+      "sentence_end": 3317,
+      "phrase": "overrule",
+      "other_grounds": false,
+      "partial": false,
+      "weak": false,
+      "overruled_case_id": "dn-syn-0068",
+      "scope": "partial",
+      "displaced_rules": [
+        {
+          "case_id": "dn-syn-0068",
+          "start": 10173,
+          "end": 10267,
+          "text": "A servient owner may relocate a surveyed easement unilaterally if the new route is convenient."
+        }
+      ],
+      "preserved_rules": [
+        {
+          "case_id": "dn-syn-0069",
+          "start": 3415,
+          "end": 3485,
+          "text": "We leave its separate rule concerning the scope of relief undisturbed."
+        },
+        {
+          "case_id": "dn-syn-0068",
+          "start": 11210,
+          "end": 11300,
+          "text": "A court may order a survey to locate a lost monument without modifying the recorded grant."
+        }
+      ],
+      "evidence": {
+        "case_id": "dn-syn-0069",
+        "start": 3221,
+        "end": 3485,
+        "text": "We overrule Deane v. Longwood Builders, Ltd., 389 Dun. Rep. 3d 546, on the point addressed here. Relocation of a surveyed easement requires the dominant owner’s consent or a modifying judgment. We leave its separate rule concerning the scope of relief undisturbed."
+      }
+    },
+    {
+      "by_case_id": "dn-syn-0293",
+      "by_date": "2026-02-27",
+      "sentence_start": 6554,
+      "sentence_end": 6646,
+      "phrase": "overrule",
+      "other_grounds": false,
+      "partial": false,
+      "weak": false,
+      "overruled_case_id": "dn-syn-0292",
+      "scope": "partial",
+      "displaced_rules": [
+        {
+          "case_id": "dn-syn-0292",
+          "start": 10242,
+          "end": 10323,
+          "text": "Ordinary authority to collect rent includes authority to grant a purchase option."
+        }
+      ],
+      "preserved_rules": [
+        {
+          "case_id": "dn-syn-0293",
+          "start": 6734,
+          "end": 6804,
+          "text": "We leave its separate rule concerning the scope of relief undisturbed."
+        },
+        {
+          "case_id": "dn-syn-0292",
+          "start": 11256,
+          "end": 11345,
+          "text": "The court may preserve current occupancy while it considers approval of a proposed lease."
+        }
+      ],
+      "evidence": {
+        "case_id": "dn-syn-0293",
+        "start": 6554,
+        "end": 6804,
+        "text": "We overrule Tate v. Sandpiper Realty Co., 421 Dun. Rep. 3d 544, on the point addressed here. A purchase option is outside ordinary rent-collection authority absent court approval. We leave its separate rule concerning the scope of relief undisturbed."
+      }
+    },
+    {
+      "by_case_id": "dn-syn-0389",
+      "by_date": "2026-05-01",
+      "sentence_start": 6642,
+      "sentence_end": 6736,
+      "phrase": "overrule",
+      "other_grounds": false,
+      "partial": false,
+      "weak": false,
+      "overruled_case_id": "dn-syn-0388",
+      "scope": "partial",
+      "displaced_rules": [
+        {
+          "case_id": "dn-syn-0388",
+          "start": 4571,
+          "end": 4663,
+          "text": "A confidentiality agreement alone preserves privilege for all documents circulated under it."
+        }
+      ],
+      "preserved_rules": [
+        {
+          "case_id": "dn-syn-0389",
+          "start": 6829,
+          "end": 6899,
+          "text": "We leave its separate rule concerning the scope of relief undisturbed."
+        },
+        {
+          "case_id": "dn-syn-0388",
+          "start": 6092,
+          "end": 6180,
+          "text": "A trial court may examine disputed entries in camera without ordering public disclosure."
+        }
+      ],
+      "evidence": {
+        "case_id": "dn-syn-0389",
+        "start": 6642,
+        "end": 6899,
+        "text": "We overrule Yates v. Moss Point Department, 435 Dun. Rep. 3d 323, on the point addressed here. An agreement to keep documents confidential cannot substitute for a shared legal objective. We leave its separate rule concerning the scope of relief undisturbed."
+      }
+    }
+  ]
+}

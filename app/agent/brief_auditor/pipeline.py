@@ -336,7 +336,9 @@ def audit_with_stats(request: dict) -> tuple[dict, dict]:
         # One JSON log line per request: total time, item count, stage times, LLM calls
         # and Gateway status ("ok" means the Architecture tool call worked).
         log.info(json.dumps({"event": "audit_done", **{k: stats[k] for k in ("total", "items", "stages")},
-                             "llm_calls": stats.get("llm_calls", 0), "gateway": stats.get("gateway"),
+                             "llm_calls": stats.get("llm_calls", 0),
+                             "judge_reply_failures": stats.get("judge_reply_failures", 0),
+                             "gateway": stats.get("gateway"),
                              "cannot_verify_breakdown": stats.get("cannot_verify_breakdown")}))
         return resp, stats
     except Exception as e:
@@ -383,9 +385,11 @@ def audit(request: dict) -> dict:
     resp, stats = audit_with_stats(request)
     if config.LOG_EXCHANGES:
         try:
-            summary = {k: stats.get(k) for k in ("total", "items", "llm_calls", "gateway", "gateway_calls", "gateway_error", "ocr_pages", "page_words",
-                                                  "warnings", "error", "security", "stages", "diag",
-                                                  "cannot_verify_breakdown", "escalations")}
+            summary = {k: stats.get(k) for k in (
+                "total", "items", "llm_calls", "judge_reply_failures", "gateway", "gateway_calls",
+                "gateway_error", "ocr_pages", "page_words", "warnings", "error", "security", "stages", "diag",
+                "cannot_verify_breakdown", "escalations"
+            )}
             line = json.dumps({"event": "exchange_response", "request_id": rid, "stats": summary,
                                "response": resp}, ensure_ascii=False)
             # CloudWatch keeps up to 256 KB per event; a bigger response is cut (still marked).

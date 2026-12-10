@@ -32,6 +32,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "app" / "agent"))
 
 from brief_auditor.casedb import CaseDB, load_records  # noqa: E402
+from brief_auditor.overruling import export_index  # noqa: E402
 
 
 def main():
@@ -40,9 +41,12 @@ def main():
     # --cases: the database to check (default: the copy bundled with the agent).
     ap.add_argument("--cases", default=str(ROOT / "app" / "agent" / "data" / "cases.jsonl"))
     ap.add_argument("--out", default=str(ROOT / "runs" / "overrule_map.json"))
+    ap.add_argument("--scope-out", help="separate index loaded by the runtime",
+                    default=str(ROOT / "runs" / "overrule_index.json"))
     a = ap.parse_args()
     # Building CaseDB also builds the sorted overruled index (db.overruled_index).
-    db = CaseDB(load_records(a.cases))
+    cases_path = Path(a.cases)
+    db = CaseDB(load_records(cases_path))
     rows = db.overrule_report()
     # One block per edge, oldest overruling first. WEAK = vague wording (only a hint for the
     # judge); [OTHER GROUNDS] = overruled on other grounds (the holding may be good law).
@@ -54,8 +58,15 @@ def main():
     weak = sum(r["tier"] == "weak" for r in rows)
     print(f"{len(rows)} overrulings found ({weak} weak) in {len(db.records)} records. "
           f"Parse problems: {db.problems[:5]}")
-    Path(a.out).parent.mkdir(exist_ok=True)
-    Path(a.out).write_text(json.dumps(db.overruled_index, indent=1))
+    out, scoped = Path(a.out), Path(a.scope_out)
+    if out.resolve() == scoped.resolve():
+        ap.error("--out and --scope-out must be different paths")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    scoped.parent.mkdir(parents=True, exist_ok=True)
+    legacy = ("by_case_id", "by_date", "sentence_start", "sentence_end", "phrase", "other_grounds", "partial", "weak")
+    out.write_text(json.dumps({cid: [{k: edge[k] for k in legacy} for edge in edges]
+                               for cid, edges in db.overruled_index.items()}, indent=1))
+    scoped.write_text(json.dumps(export_index(db, cases_path), ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
 if __name__ == "__main__":

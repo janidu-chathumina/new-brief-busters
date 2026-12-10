@@ -71,6 +71,9 @@ AWS_REGION = os.environ.get("AWS_REGION", "us-east-1")    # region for Bedrock a
 ESCALATE_MODEL_ID = os.environ.get("ESCALATE_MODEL_ID", "")
 # Same value as VERIFY_MIN_CONF: below it the first answer could not give VERIFIED anyway.
 ESCALATE_BELOW = 0.70          # escalate when the first judgement's confidence is below this
+# Also escalate every CANNOT_VERIFY, whatever its confidence: an abstain at exactly 0.70 was
+# never asked again (real golden brief 29).
+ESCALATE_CANNOT_VERIFY = os.environ.get("ESCALATE_CANNOT_VERIFY", "1") != "0"
 # Model families that still accept the `temperature` sampling parameter. Anthropic removed
 # temperature/top_p/top_k from Sonnet 5 and Opus 4.7 onwards: those models reject a request
 # carrying any of them with ValidationException. Everything older (Haiku 4.5, Sonnet 4.6,
@@ -111,6 +114,20 @@ GATEWAY_PER_CITE_BUDGET = 3.0
 DEADLINE_SECONDS = 60          # internal budget per request (exam allows ~75 s average)
 FETCH_TIMEOUT = 20             # seconds to download the brief; a third of our budget at most
 JUDGE_TIMEOUT = 25             # seconds we wait for one AI judge call before giving up on it
+PIN_RECHECK_MIN_SECONDS = 5    # only retry off-page support with time for another call
+# A second, narrow model call checks a MISREPRESENTED_HOLDING flag before it stands: false
+# ones were the main penalty left (-0.5 each), the model flagging faithful partial summaries.
+MRH_CHECK = os.environ.get("MRH_CHECK", "1") != "0"
+# A use with its own claim (no quote) beside an exactly quoted use is judged on its own when
+# its context has at least this many words beyond the case name (a bare repeat cite has fewer).
+PER_USE_MIN_WORDS = 8
+# The check's model must differ from the judge's: with Haiku again it confirmed all 4 false
+# flags in a 20-flag test; Sonnet 5.5 dropped all 4 and kept all 12 real ones (11 Dec).
+MRH_CHECK_MODEL_ID = os.environ.get("MRH_CHECK_MODEL_ID") or ESCALATE_MODEL_ID or {
+    "bedrock": "global.anthropic.claude-sonnet-5-5",
+    "tr": "claude-sonnet-5-5",
+}[LLM_PROVIDER]
+OVERRULE_CONTEXT_CHARS = 360    # scope or preservation language often follows the overruling sentence
 # Up to 8 judge calls run at the same time (Speed). More would risk Bedrock throttling.
 JUDGE_MAX_WORKERS = 8
 # Max output tokens per judge call: the answer is a small JSON (verdict, type, short
@@ -142,6 +159,9 @@ BIG_MAX_PASSAGES = 5
 # A ruling longer than this (the real federal ones; every Dunmore ruling is under 2,700) picks
 # its "closest" passages by fixed windows (judge._closest_windows), not by paragraphs.
 LONG_RULING_CHARS = 20_000
+# A long ruling's "We hold / We conclude" passage starts this far before the sentence, so the
+# lead-in is shown and most of the window is the reasons that follow it.
+CONCLUSION_LEAD_CHARS = 200
 SEPARATE_OPINION_WEIGHT = 0.6  # long rulings: a dissent/concurrence window's score is multiplied by this
 CLOSE_WINDOW_CHARS = 600       # window size for finding the ruling part closest to the brief
 
@@ -190,7 +210,8 @@ CHARS_PER_PAGE_MIN = 1_500
 # dissent was taken as the court's holding. Not a heading: a citation's "(Scalia, J.,
 # dissenting)" (never at a line start, and ")" follows), "joins in this dissenting opinion".
 _JUDGE_HEAD = (
-    r"(?:(?:MR\.|Mr\.)\s*)?(?:(?:CHIEF|Chief|THE\s+CHIEF)\s+)?(?:JUSTICE|Justice|JUDGE|Judge)\s+[A-Z][\w'’\-]+"
+    # "Judge Varga" or "Judge Elena Varga" (a first name may precede the surname)
+    r"(?:(?:MR\.|Mr\.)\s*)?(?:(?:CHIEF|Chief|THE\s+CHIEF)\s+)?(?:JUSTICE|Justice|JUDGE|Judge)\s+[A-Z][\w'’\-]+(?:\s+[A-Z][\w'’\-]+)?"
     r"|[A-Z][\w'’\-]+\s*,\s*(?:(?:Chief|Senior|Presiding)\s+)?(?:(?:Circuit|District|Associate)\s+)?(?:Judge|Justice)"
     r"|[A-Z][\w'’\-]+\s*,\s*(?:C\.\s*|P\.\s*)?J\."
 )
@@ -232,6 +253,12 @@ MAJORITY_RE = re.compile(
 # and "no longer binding" were missed before.
 OVERRULE_PHRASES = ["overrule", "overruling", "abrogat", "disapprov", "no longer good law",
                     "recede from", "not good law", "no longer binding"]
+# Scope qualifiers prevent a case-wide finding. The judge compares the two propositions.
+OVERRULE_SCOPE_RE = re.compile(
+    r"\b(?:to (?:the|that) extent|insofar as|in part|in relevant part|on (?:the|this|that) (?:point|issue)|"
+    r"(?:as to|with respect to)|only on|(?:the|that|this|its) (?:holding|rule|portion|part)\b)",
+    re.IGNORECASE,
+)
 # WEAK cues: vaguer wording ("we abandon X", "X is overturned", "X is no longer controlling").
 # They make an edge with weak=True, reported as the non-blocking finding OVERRULE_HINT, so the
 # judge is told without code blocking VERIFIED. Only the PRESENT tense is matched, on purpose:
@@ -405,6 +432,9 @@ QUOTE_SIGNAL_WORDS = ["also", "generally", "accord", "compare", "contra", "with"
 # consistent with X, 81 Dun. App. 423 (2020)."): the next sentence is what the case stands
 # for (golden briefs 2, 6, 7, 8, 11).
 POINTER_CUES = ["consistent with", "in accord with", "in line with", "in keeping with", "accords with"]
+# A quote AFTER a citation is its own when the text between them (after the pins and any
+# "(2013)" parenthetical) is a short quote introducer such as "explains that" or "held:".
+FORWARD_QUOTE_MAX_LEADIN = 60
 # Block quotes (rule E18, from extract.py): a block that ends at most BLOCKQUOTE_MAX_GAP
 # chars before the citation, or starts at most that far after it with a ":" lead-in
 # ("..., the court said:"), is the citation's quote. Longest block quote read.
@@ -429,6 +459,10 @@ NAME_MISMATCH_MAX = 0.40
 # Harlow" for "Harlow v. Benning"). It is the same case, but slightly less sure than an
 # exact order, so it is capped below 1.0 (still above NAME_MATCH_MIN).
 NAME_REVERSED_MAX = 0.90
+# Standalone agency names. Keep these separate from word abbreviations such as "Ins.".
+NAME_PARTY_ALIASES = {"FCC": "Federal Communications Commission",
+                      "INS": "Immigration and Naturalization Service"}
+
 # Short forms in case names are spelled out before comparing, so "Nat'l Ins. Co." and
 # "National Insurance Company" count as the same. "" = drop the word (Inc, LLC ...).
 NAME_ABBREVIATIONS = {
@@ -452,6 +486,18 @@ NAME_ABBREVIATIONS = {
     # to one reading made the other a false match, which can hide a planted WRONG_NAME.
     "bd": "board", "bds": "boards", "n": "north", "s": "south", "e": "east", "w": "west",
 }
+# Generic entity words. When both parties still have another word, only those other words are
+# compared: "Arden County Water Authority" vs "Ostrander County Water Authority" is a different
+# party even though most words match.
+NAME_GENERIC_WORDS = {
+    "county", "city", "town", "township", "village", "state", "states", "united", "people",
+    "commonwealth", "district", "water", "authority", "board", "department", "school", "education",
+    "university", "hospital", "medical", "center", "insurance", "casualty", "mutual", "bank",
+    "national", "american", "america", "general", "savings", "financial", "industries",
+    "international", "properties", "property", "holdings", "group", "services", "systems",
+    "association", "commission", "commissioner", "government", "administration", "federal",
+    "transportation", "electric", "pump", "pumps", "works", "supply", "equipment", "storage",
+    "management", "partners", "enterprises", "trust", "estate", "matter", "re", "ex", "rel"}
 # Words ignored when comparing names: they carry no meaning ("The", "Inc.", "et al.").
 # Rule M3c: words skipped when initials are spelled out ("INS" = Immigration and
 # Naturalization Service: "and" has no letter in the initials).
@@ -533,7 +579,9 @@ OCR_SHORT_PAGE_MAX_DRAWINGS = 20
 # OCR_IMAGE_AREA: over OCR_STRIP_AREA of the page and at least OCR_STRIP_WIDTH of its width.
 OCR_STRIP_AREA = 0.006
 OCR_STRIP_WIDTH = 0.30
-OCR_MAX_IMAGES_PER_PAGE = 3    # images OCR'd per text page, largest first (logos are small)
+OCR_INSET_MIN_WIDTH = 96       # points, enough room for a line of text
+OCR_INSET_MIN_HEIGHT = 24      # points, enough room for an inset label or paragraph
+OCR_MAX_IMAGES_PER_PAGE = 4    # bound OCR calls per text page
 # Largest image sent to OCR. The vision model refuses images over 3.75 MB; a bigger page
 # image is sent as JPEG, at a lower DPI if needed (extract._render).
 OCR_MAX_IMAGE_BYTES = 3_500_000

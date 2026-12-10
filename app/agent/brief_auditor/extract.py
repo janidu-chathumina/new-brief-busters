@@ -28,6 +28,8 @@ import json
 import logging
 import os
 import re
+import unicodedata
+from bisect import bisect_left, bisect_right
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 
@@ -429,18 +431,17 @@ def _extract_pdf(data: bytes) -> BriefDoc:
        invisible ink (render mode 3 / opacity 0), or white with no dark box behind it.
     3. For every char: hidden if a box drawn later covers its centre; removed if struck;
        kept (marked underlined) otherwise. Removed chars are saved with their reason.
-    4. Decide if the page needs OCR: too little visible text (a scan), or a big image.
-    Then OCR runs for all such pages at the same time, and the pages are joined in order,
-    each page's OCR text placed right after its text-layer text.
+    4. OCR the whole scan or individual raster insets and merge the recovered text
+       at each region's position among the page's text blocks.
     """
     import pymupdf  # imported here so DOCX briefs and tests do not need PyMuPDF loaded
 
     doc = pymupdf.open(stream=data, filetype="pdf")
     b = _Builder()
     warnings: list[str] = []
-    # (page_no, png, min_words): OCR text with fewer words than min_words is dropped.
-    ocr_jobs: list[tuple[int, bytes, int]] = []
-    page_words: list[int] = []  # words of each page's text layer (logged)
+    # Each OCR job has a page, insertion offset, raster, and minimum word count.
+    ocr_jobs: list[tuple[int, int, bytes, int]] = []
+    page_words: list[int] = []
     page_texts: dict[int, _Builder] = {}
     # "rawdict" gives every char with its own box (needed for strike/underline/cover
     # checks). The flags keep spaces as printed and keep ligatures like "fi" as one
@@ -459,11 +460,14 @@ def _extract_pdf(data: bytes) -> BriefDoc:
         traces = _trace_info(page)
         raw = raws[pno - 1]
         visible_chars = 0
+        block_positions = []
         for bi, block in enumerate(raw.get("blocks", [])):
             # type 0 = a text block (type 1 is an image block).
             if block.get("type") != 0:
                 continue
             lines = block.get("lines", [])
+            block_offset = len(pb.chars)
+            block_visible = visible_chars
             for li, line in enumerate(lines):
                 lkey = (pno, bi, li)
                 if lkey in furniture:
@@ -551,83 +555,84 @@ def _extract_pdf(data: bytes) -> BriefDoc:
                     pb.add("\n", pno)
             # A block (paragraph) ends with a line break.
             pb.add("\n", pno)
-        # OCR decision. Words of the kept text layer (2+ letters), logged per page: a scan
-        # can carry a short text layer (a header, a Bates stamp), so a char count alone
-        # would take it for a text page.
+            if visible_chars > block_visible:
+                block_positions.append((block["bbox"][1], block_offset))
+
         words = len(re.findall(r"[A-Za-z]{2,}", "".join(c for c, *_ in pb.chars)))
         page_words.append(words)
-        area = rect.width * rect.height
         if visible_chars < config.OCR_MIN_CHARS:
-            # Almost no visible text: likely a scanned page. OCR the whole page.
-            ocr_jobs.append((pno, _render(page, None), 0))
-        elif words < config.OCR_MIN_WORDS:
-            # Few words: a scan with a thin text layer, or just a short page (a signature
-            # block). OCR the whole page, but keep the OCR text only if it has clearly more
-            # words than the text layer, so a short real page is not doubled.
-            # A page with no image and almost no vector drawing has nothing OCR could add
-            # (it would read back the same text layer): skip it. Exam brief 11's last page
-            # (28 words) was sent to OCR in every run, 1-8 s, and its text always dropped.
-            if page.get_image_info() or len(page.get_drawings()) >= config.OCR_SHORT_PAGE_MAX_DRAWINGS:
-                ocr_jobs.append((pno, _render(page, None), words + config.OCR_EXTRA_WORDS))
+            ocr_jobs.append((pno, len(pb.chars), _render(page, None), 0))
         else:
-            # Text page, but an image may hold more brief text (e.g. a pasted paragraph or
-            # an inset with a citation). OCR each image that is big (over OCR_IMAGE_AREA of
-            # the page) or a wide strip (a one-line citation pasted as a picture is wide
-            # but thin, well under 5% of the page; a logo or seal is narrow), largest
-            # first, at most OCR_MAX_IMAGES_PER_PAGE.
-            boxes = []
+            insets = {}
+            area = rect.get_area()
             for img in page.get_image_info():
-                ib = img.get("bbox")
-                if not ib:
+                if not img.get("bbox"):
                     continue
-                share = _overlap(ib, (rect.x0, rect.y0, rect.x1, rect.y1)) / area
-                wide = (min(ib[2], rect.x1) - max(ib[0], rect.x0)) / rect.width
-                if share > config.OCR_IMAGE_AREA or (share > config.OCR_STRIP_AREA and wide >= config.OCR_STRIP_WIDTH):
-                    boxes.append((share, ib))
-            for _, ib in sorted(boxes, key=lambda b: -b[0])[:config.OCR_MAX_IMAGES_PER_PAGE]:
-                ocr_jobs.append((pno, _render(page, ib), 0))
+                clip = pymupdf.Rect(img["bbox"]) & rect
+                share = clip.get_area() / area
+                if (share > config.OCR_IMAGE_AREA
+                        or (share > config.OCR_STRIP_AREA and clip.width >= rect.width * config.OCR_STRIP_WIDTH)
+                        or (clip.width >= config.OCR_INSET_MIN_WIDTH and clip.height >= config.OCR_INSET_MIN_HEIGHT)):
+                    insets[tuple(clip)] = clip
+            selected = sorted(insets.values(), key=lambda clip: -clip.get_area())[:config.OCR_MAX_IMAGES_PER_PAGE]
+            if words < config.OCR_MIN_WORDS and (not selected or selected[0].get_area() > area / 2):
+                # A scan can carry a thin text layer. Keep whole-page OCR only if it adds words.
+                # A page with no image and almost no vector drawing has nothing OCR could add
+                # (it would read back the same text layer): skip it. Exam brief 11's last page
+                # (28 words) was sent to OCR in every run, 1-8 s, and its text always dropped.
+                if page.get_image_info() or len(page.get_drawings()) >= config.OCR_SHORT_PAGE_MAX_DRAWINGS:
+                    ocr_jobs.append((pno, len(pb.chars), _render(page, None), words + config.OCR_EXTRA_WORDS))
+            else:
+                for clip in sorted(selected, key=lambda clip: (clip.y0, clip.x0)):
+                    offset = min((pos for y, pos in block_positions if y >= clip.y0), default=len(pb.chars))
+                    ocr_jobs.append((pno, offset, _render(page, clip), 0))
         page_texts[pno] = pb
 
     # A fingerprint of the PDF; only the mock OCR uses it, to find the test answers.
     sha = hashlib.sha256(data).hexdigest()
-    ocr_text: dict[int, str] = {}
+    ocr_text: dict[int, list[tuple[int, str]]] = {}
     _textract_errors.clear()
     if ocr_jobs and config.OCR_MODE != "off":
-        # OCR pages at the same time: one Textract call takes seconds, so this saves Speed.
-        # A page can have several jobs (several images), so jobs are a list, not a dict.
         with ThreadPoolExecutor(max_workers=config.OCR_MAX_WORKERS) as ex:
-            futs = [(pno, need, ex.submit(_ocr, png, pno, sha)) for pno, png, need in ocr_jobs]
-            for pno, need, f in futs:
+            futures = [(page, offset, need, ex.submit(_ocr, image, page, sha))
+                       for page, offset, image, need in ocr_jobs]
+            for page, offset, need, future in futures:
                 try:
-                    t = f.result()
+                    text = _join_ocr_lines(future.result() or "").strip()
+                    if text and (not need or len(re.findall(r"[A-Za-z]{2,}", text)) >= need):
+                        ocr_text.setdefault(page, []).append((offset, text))
                 except Exception as e:
-                    # One failed page must not sink the brief: keep its text layer, note it.
-                    warnings.append(f"OCR failed on page {pno}: {type(e).__name__}: {str(e)[:120]}")
-                    continue
-                if need and len(re.findall(r"[A-Za-z]{2,}", t or "")) < need:
-                    continue  # a short real page: OCR adds nothing the text layer lacks
-                # Several images on one page: join their texts (an identical text, e.g.
-                # from the mock OCR, is kept once).
-                if t and t not in ocr_text.get(pno, ""):
-                    ocr_text[pno] = (ocr_text[pno] + "\n\n" + t) if ocr_text.get(pno) else t
+                    warnings.append(f"OCR failed on page {page}: {type(e).__name__}: {str(e)[:120]}")
     elif ocr_jobs:
-        warnings.append(f"OCR off; pages {[p for p, *_ in ocr_jobs]} may be scans")
+        pages = sorted({page for page, *_ in ocr_jobs})
+        warnings.append(f"OCR off; pages {pages} may contain image text")
     if _textract_errors:
         warnings.append(f"Textract failed ({', '.join(sorted(_textract_errors))}); vision model used")
 
-    # Join the pages in order. OCR text goes after the page's own text, on its own lines.
     ocr_pages = []
-    for pno in range(1, len(doc) + 1):
-        pb = page_texts[pno]
-        # Block quote marks point into the page's chars: shift them to the joined text.
-        b.bq_events.extend((kind, idx + len(b.chars)) for kind, idx in pb.bq_events)
-        b.chars.extend(pb.chars)
+    for pno, pb in page_texts.items():
+        before, positions, added = 0, [], [0]
+        page_start = len(b.chars)
+        visible = " ".join("".join(c for c, *_ in pb.chars).split())
+        seen = set()
+        for offset, text in sorted(ocr_text.get(pno, []), key=lambda entry: entry[0]):
+            normalized = " ".join(text.split())
+            if normalized in seen or normalized in visible:
+                continue
+            seen.add(normalized)
+            b.chars.extend(pb.chars[before:offset])
+            b.add(f"\n{text}\n", pno, ocr=True)
+            positions.append(offset)
+            added.append(len(b.chars) - page_start - offset)
+            before = offset
+        b.chars.extend(pb.chars[before:])
+        for kind, offset in pb.bq_events:
+            # An inset at the start boundary precedes the block quote.
+            bisect = bisect_right if kind == "s" else bisect_left
+            b.bq_events.append((kind, page_start + offset + added[bisect(positions, offset)]))
         b.removed.extend(_group_removed(pb.removed))
-        if ocr_text.get(pno):
+        if positions:
             ocr_pages.append(pno)
-            b.add("\n", pno)
-            b.add(_join_ocr_lines(ocr_text[pno]), pno, ocr=True)
-            b.add("\n", pno)
     out = b.build(len(doc), ocr_pages, warnings)
     out.page_words = page_words
     return out
@@ -641,6 +646,9 @@ def _join_ocr_lines(t: str) -> str:
     Why: a citation split over two printed lines must become one line again so the
     citation finder can see it (hidden trap 9).
     """
+    # OCR adds accents a scan does not have ("Dún. Rep. 3d"): drop them so citations match.
+    t = unicodedata.normalize("NFC", "".join(
+        c for c in unicodedata.normalize("NFD", t) if unicodedata.category(c) != "Mn"))
     # "cita-\ntion" -> "citation": a "-" at a line end between two small letters.
     t = re.sub(r"(?<=[a-z])-\n(?=[a-z])", "", t)
     # Two or more line breaks = a real paragraph break. Swap it for a placeholder char
