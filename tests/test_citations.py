@@ -300,3 +300,58 @@ def test_rule_E18_block_quote_checks_exact(tiny_db):
     items = find_items(_bq_doc("The court explained:", "Harlow v. Benning, 412 Dun. Rep. 3d 218, 220."), tiny_db)
     c = codes(run_checks(items[0], tiny_db, "2020-01-01"))
     assert {"QUOTE_EXACT", "PAGE_OK", "NAME_MATCH"} <= c
+
+
+def test_previous_citations_quote_is_not_reused(tiny_db):
+    """A quote that belongs to the citation before is not checked against the next one.
+
+    Golden briefs (rent-remedies, freight-contract, ...): "Okafor, 400 ... (2013). As the court
+    put it, “Q1.” Simply holding the rent back is different. Beaumont, 400 ... explains: “Q2.”"
+    Beaumont used to get Q1: QUOTE_NOT_FOUND, so a right VERIFIED became CANNOT_VERIFY.
+    """
+    from brief_auditor.citations import find_uses
+    q1 = "a landlord who accepts rent waives the breach"
+    q2 = "A party seeking an injunction must show irreparable harm."
+    # (a) a full sentence between the quote and the citation; the citation's own lead-in wins
+    t = (f"Harlow v. Benning, 412 Dun. Rep. 3d 218 (2019). As the court put it, “{q1}” The rule is "
+         f"different for injunctions. Tallis v. Greenway Holdings, LLC, 96 Dun. App. 310, 310 (2017) explains: “{q2}”")
+    u = find_uses(doc_of(t), tiny_db)
+    assert u[0].quote is None and u[1].quote == q2
+    # (a) without a lead-in: no quote at all (nothing to check is better than the wrong one)
+    t = (f"Harlow v. Benning, 412 Dun. Rep. 3d 218 (2019). As the court put it, “{q1}” The rule is "
+         f"different for injunctions. Tallis v. Greenway Holdings, LLC, 96 Dun. App. 310 (2017).")
+    assert find_uses(doc_of(t), tiny_db)[1].quote is None
+    # (b) the previous citation introduced the quote with a colon
+    t = f"Harlow v. Benning, 412 Dun. Rep. 3d 218 (2019): “{q1}” Tallis v. Greenway Holdings, LLC, 96 Dun. App. 310."
+    u = find_uses(doc_of(t), tiny_db)
+    assert u[0].quote == q1 and u[1].quote is None
+    # the usual style still works: quote first, then its citation
+    t = f"The court held “{q1}” Harlow v. Benning, 412 Dun. Rep. 3d 218, 220."
+    assert find_uses(doc_of(t), tiny_db)[0].quote == q1
+
+
+def test_heading_number_v_is_not_a_case_name(tiny_db):
+    """A heading such as "Title V." or "Exhibit V." before a citation is not read as "X v. Y"."""
+    from brief_auditor.citations import find_uses
+    for t in ("The court in Title V. Smith Co., 412 Dun. Rep. 3d 218, held so.",
+              "As shown in Exhibit V. The court in Harlow, 412 Dun. Rep. 3d 218, held so."):
+        assert find_uses(doc_of(t), tiny_db)[0].brief_case_name is None
+
+
+def test_id_short_form_quote_joins_the_cited_case(tiny_db):
+    """ "Id. at 220: “...”" quotes the case cited just before: its quote is checked against that
+    ruling (golden repeat-with-altered-quote: a later Id. quote is the only error). An Id.
+    without a quote adds nothing, and no Id. ever makes a new item."""
+    from brief_auditor.citations import find_uses
+    q = "a landlord who accepts rent never waives a breach"
+    t = (f"Harlow v. Benning, 412 Dun. Rep. 3d 218, 219 (2019) held that waiver applies. "
+         f"Rent was paid. Id. at 220: “{q}” The tenant stayed.")
+    items = find_items(doc_of(t), tiny_db)
+    assert len(items) == 1 and len(items[0].uses) == 2
+    idu = items[0].uses[1]
+    assert idu.key == "412 Dun. Rep. 3d 218" and idu.pins == [220] and idu.quote == q
+    # quote before the Id., no sentence between
+    t = f"Harlow v. Benning, 412 Dun. Rep. 3d 218 (2019). The court added “{q}” Id. at 221."
+    assert [u.quote for u in find_uses(doc_of(t), tiny_db)] == [None, q]
+    # an Id. with no quote adds no use
+    assert len(find_uses(doc_of("Harlow v. Benning, 412 Dun. Rep. 3d 218 (2019). Id. at 220."), tiny_db)) == 1

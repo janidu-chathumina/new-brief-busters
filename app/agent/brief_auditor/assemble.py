@@ -29,13 +29,17 @@ from .textnorm import norm_gate
 # A model VERIFIED is not trusted when code found one of these hard facts.
 # (Each one is a proven problem, so "all good" cannot be right.)
 HARD_ERRORS = {"NAME_MISMATCH", "PAGE_MISMATCH", "PIN_OUT_OF_RANGE", "QUOTE_KEYWORD_CHANGE",
-               "OVERRULE_CANDIDATE", "IN_DISSENT", "QUOTE_NOT_FOUND", "SUPPORT_OFF_PIN"}
+               "OVERRULE_CANDIDATE", "IN_DISSENT", "QUOTE_NOT_FOUND", "SUPPORT_OFF_PIN",
+               "ELLIPSIS_DROPS_LIMIT"}
 # A model FLAGGED of these types is not trusted when code proved the opposite fact.
 # Example: the model says MISQUOTE, but code found the quote word for word (QUOTE_EXACT).
 CONTRADICTED_BY = {"MISQUOTE": {"QUOTE_EXACT"}, "WRONG_PAGE": {"PAGE_OK"},
                    "WRONG_NAME": {"NAME_MATCH"}}
+# Findings that mean the brief quoted this case somewhere (any use).
+QUOTE_CODES = {"QUOTE_EXACT", "QUOTE_ALTERED", "QUOTE_NOT_FOUND", "QUOTE_KEYWORD_CHANGE", "QUOTE_ELLIPSIS"}
 # ...unless another use of the same case shows the problem (a case can be cited twice)
-SUPPORTED_BY = {"MISQUOTE": {"QUOTE_ALTERED", "QUOTE_NOT_FOUND", "QUOTE_KEYWORD_CHANGE", "QUOTE_ELLIPSIS"},
+SUPPORTED_BY = {"MISQUOTE": {"QUOTE_ALTERED", "QUOTE_NOT_FOUND", "QUOTE_KEYWORD_CHANGE", "QUOTE_ELLIPSIS",
+                             "ELLIPSIS_DROPS_LIMIT"},
                 "WRONG_PAGE": {"PAGE_MISMATCH", "PIN_OUT_OF_RANGE", "SUPPORT_OFF_PIN"},
                 "WRONG_NAME": {"NAME_MISMATCH", "NAME_UNSURE"}}
 
@@ -98,6 +102,18 @@ def decide(item: CitationItem, f: list[Finding], j: Judgement | None) -> tuple[s
         if et not in config.ERROR_TYPES or et == "FABRICATED_CASE":
             return "CANNOT_VERIFY", None, 0.5
         contradicted = bool(c & CONTRADICTED_BY.get(et, set())) and not (c & SUPPORTED_BY.get(et, set()))
+        # MISQUOTE needs quoted words tied to this case. With no quote finding at all, the
+        # model read another case's quote from the context: not trusted (a false FLAGGED
+        # costs 0.5).
+        if et == "MISQUOTE" and not c & QUOTE_CODES:
+            contradicted = True
+        # WRONG_PAGE needs a pin cite the code could check. A parallel-reporter pin, or no
+        # pin at all, cannot be wrong as far as anyone can tell (golden supervisor-exemption:
+        # "65 Dun. 139" with no pin was flagged WRONG_PAGE against the primary page numbers).
+        uses = item.uses if item is not None else []
+        if et == "WRONG_PAGE" and not c & {"PAGE_MISMATCH", "PIN_OUT_OF_RANGE", "SUPPORT_OFF_PIN"} \
+                and (not any(u.pins for u in uses) or ("PAGE_UNCHECKED" in c and "PAGE_OK" not in c)):
+            contradicted = True
         if conf < config.FLAG_MIN_CONF or contradicted:
             # model unsure or contradicted: fall back to what code can prove
             cv = code_verdict(f)
@@ -169,7 +185,7 @@ def pick_evidence(verdict: str, et: str | None, item: CitationItem, f: list[Find
     if et == "OVERRULED" and config.OVERRULED_EVIDENCE_FROM == "overruling":
         for x in f:
             # record_id points to the overruling ruling; the span is inside its text.
-            if x.code == "OVERRULE_CANDIDATE" and x.record_id and x.span:
+            if x.code in ("OVERRULE_CANDIDATE", "OVERRULED_IN_PART") and x.record_id and x.span:
                 by = db.by_id[x.record_id]
                 return by["text"][x.span[0]:x.span[1]]
     if et == "WRONG_NAME" and config.WRONG_NAME_EVIDENCE == "caption":

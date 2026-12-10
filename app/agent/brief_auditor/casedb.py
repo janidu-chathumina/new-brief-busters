@@ -354,12 +354,13 @@ class CaseDB:
         return self.overruled_as_of(case_id, as_of)
 
     def is_overruled(self, case_id: str, as_of: str) -> bool:
-        """The one-call check: True when a STRONG edge that is not "other grounds" exists.
+        """The one-call check: True when a STRONG edge that is not "other grounds" or partial exists.
 
         The edge must be decided on or before `as_of`. Weak hints and "other grounds" edges
         never make this True (they only inform the judge).
         """
-        return any(not e["weak"] and not e["other_grounds"] for e in self.overruled_as_of(case_id, as_of))
+        return any(not e["weak"] and not e["other_grounds"] and not e.get("partial")
+                   for e in self.overruled_as_of(case_id, as_of))
 
     def overrule_report(self) -> list[dict]:
         """One row per edge for humans, sorted by date (used by tools/build_overrule_map.py).
@@ -377,7 +378,7 @@ class CaseDB:
                     "overruled_citations": list(old.get("citations") or []),
                     "by_case_id": e["by_case_id"], "by_name": by.get("case_name"),
                     "date": e["by_date"], "tier": "weak" if e["weak"] else "strong",
-                    "other_grounds": e["other_grounds"],
+                    "other_grounds": e["other_grounds"], "partial": e.get("partial", False),
                     "sentence": " ".join(by["text"][e["sentence_start"]:e["sentence_end"]].split())[:160]})
         rows.sort(key=lambda r: (r["date"], r["overruled_case_id"], r["by_case_id"]))
         return rows
@@ -497,6 +498,8 @@ def build_overrule_map(db: CaseDB) -> dict[str, list[dict]]:
             # "overruled on other grounds": the case may still be good law on the point
             # cited, so this is only a hint for the judge, not an automatic OVERRULED.
             og = any(p in sent for p in config.OTHER_GROUNDS_PHRASES)
+            # "to the extent ... it is overruled": only part of the case; the judge decides.
+            partial = any(p in sent for p in config.PARTIAL_OVERRULE_PHRASES)
             for cid in targets:
                 if cid == r["case_id"]:
                     continue  # a ruling does not overrule itself
@@ -507,7 +510,7 @@ def build_overrule_map(db: CaseDB) -> dict[str, list[dict]]:
                 out.setdefault(cid, []).append({
                     "by_case_id": r["case_id"], "by_date": r.get("date_filed", ""),
                     "sentence_start": s, "sentence_end": e, "phrase": phrase,
-                    "other_grounds": og, "weak": weak})
+                    "other_grounds": og, "partial": partial, "weak": weak})
     for cid, edges in out.items():
         # A weak edge is redundant when the same ruling also has a strong edge to the same case.
         strong_by = {e["by_case_id"] for e in edges if not e["weak"]}

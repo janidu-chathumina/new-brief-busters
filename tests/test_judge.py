@@ -121,3 +121,36 @@ def test_keepalive_when_nothing_to_judge(tiny_db, monkeypatch):
     monkeypatch.setattr(judge, "keepalive", lambda items, stats: called.append(1))
     judge.judge_items(items, f, tiny_db, "2020-01-01", time.monotonic() + 30, {})
     assert called == [1]
+
+
+def test_parse_judgement_reads_plain_json():
+    """The judge answers in plain JSON (no structured-output tool call, which would count as a
+    non-Gateway tool call for the Architecture score). Small slips are tidied; bad replies raise."""
+    import pytest
+    from brief_auditor.judge import parse_judgement
+    o = parse_judgement('Here it is: {"verdict": "flagged", "error_type": "MISQUOTE", "support_quote": null, '
+                        '"confidence": 0.8, "reason": "word changed"}')
+    assert (o.verdict, o.error_type, o.confidence) == ("FLAGGED", "MISQUOTE", 0.8)
+    o = parse_judgement('{"verdict": "VERIFIED", "error_type": "null", "confidence": 0.9}')
+    assert o.verdict == "VERIFIED" and o.error_type is None and o.reason == ""
+    for bad in ("no json here", '{"verdict": "MAYBE", "confidence": 0.5}', '{"verdict": "VERIFIED", "confidence": 3}'):
+        with pytest.raises(ValueError):
+            parse_judgement(bad)
+
+
+def test_judge_call_uses_no_tools(monkeypatch):
+    """_call_structured calls the agent with the prompt only (no structured_output_model) and
+    asks once more when the first reply is not JSON."""
+    from brief_auditor import judge
+    calls = []
+
+    class FakeAgent:
+        event_loop_metrics = None
+
+        def __call__(self, prompt, **kw):
+            calls.append(kw)
+            return "sorry" if len(calls) == 1 else '{"verdict": "CANNOT_VERIFY", "confidence": 0.4, "reason": "x"}'
+
+    monkeypatch.setattr(judge, "_new_agent", lambda *a, **k: FakeAgent())
+    out, usage = judge._call_structured("prompt")
+    assert out.verdict == "CANNOT_VERIFY" and calls == [{}, {}] and usage == (0, 0)

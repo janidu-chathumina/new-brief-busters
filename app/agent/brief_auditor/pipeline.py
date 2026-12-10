@@ -19,6 +19,7 @@ import json
 import logging
 import re
 import time
+from urllib.parse import urlsplit
 
 from . import config, security
 from .assemble import abstain, all_cannot_verify, build_response, validate_response
@@ -208,6 +209,47 @@ def audit_with_stats(request: dict) -> tuple[dict, dict]:
         return abstain(f"internal error: {type(e).__name__}"), stats
 
 
+def request_for_log(request) -> dict:
+    """The request fields that are safe to log: brief_url loses its query string.
+
+    Why: an exam brief_url is presigned; its query string (the signature) works like a
+    password until it expires, so it never goes to the log. The path still shows which
+    file was sent.
+    """
+    if not isinstance(request, dict):
+        return {"invalid_payload_type": type(request).__name__}
+    out = {k: request.get(k) for k in ("task", "request_id", "brief_format", "as_of") if k in request}
+    url = request.get("brief_url")
+    if isinstance(url, str):
+        u = urlsplit(url)
+        out["brief_url"] = f"{u.scheme}://{u.netloc}{u.path}"
+        out["brief_url_signed"] = bool(u.query)
+    return out
+
+
 def audit(request: dict) -> dict:
-    """Run the audit and return only the response object (what the entrypoint returns)."""
-    return audit_with_stats(request)[0]
+    """Run the audit and return only the response object (what the entrypoint returns).
+
+    With config.LOG_EXCHANGES on, it also logs two JSON lines: "exchange_request" (the
+    request, see request_for_log) and "exchange_response" (the full response plus a stats
+    summary). tools/exam_logs.py downloads and summarises them. Logging never breaks a
+    request: any error in it is ignored.
+    """
+    rid = request.get("request_id") if isinstance(request, dict) else None
+    if config.LOG_EXCHANGES:
+        try:
+            log.info(json.dumps({"event": "exchange_request", **request_for_log(request)}))
+        except Exception:
+            pass
+    resp, stats = audit_with_stats(request)
+    if config.LOG_EXCHANGES:
+        try:
+            summary = {k: stats.get(k) for k in ("total", "items", "llm_calls", "gateway", "ocr_pages",
+                                                  "warnings", "error", "security", "stages")}
+            line = json.dumps({"event": "exchange_response", "request_id": rid, "stats": summary,
+                               "response": resp}, ensure_ascii=False)
+            # CloudWatch keeps up to 256 KB per event; a bigger response is cut (still marked).
+            log.info(line if len(line) < 200_000 else line[:200_000] + " ...[cut]")
+        except Exception:
+            pass
+    return resp

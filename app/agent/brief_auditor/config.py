@@ -74,6 +74,10 @@ ESCALATE_BELOW = 0.70          # escalate when the first judgement's confidence 
 # Gateway: "on" uses AGENTCORE_GATEWAY_<NAME>_URL when set; "off" forces the local index.
 # "on" by default because Gateway tool calls are what the Architecture score (15%) counts.
 GATEWAY_MODE = os.environ.get("GATEWAY_MODE", "on")
+# Log every request and its full response as one JSON line each (CloudWatch), so we can
+# see what the exam sent and what we answered. "0" turns it off. The presigned query
+# string of brief_url is never logged (it works as a password for about an hour).
+LOG_EXCHANGES = os.environ.get("LOG_EXCHANGES", "1") == "1"
 # Seconds to wait for the Gateway. Short on purpose: if it is slow we use the local copy
 # of the database, so a Gateway problem never costs us a brief.
 GATEWAY_TIMEOUT = 8
@@ -209,6 +213,16 @@ OVERRULE_DECLINE_RE = re.compile(
 # These phrases mark the overruling as "on other grounds"; the AI judge then decides
 # if the point the brief cites was the one overruled.
 OTHER_GROUNDS_PHRASES = ["on other grounds", "on a different point", "on another point"]
+# Partial overruling: "To the extent X held that ..., it is overruled" or "We overrule X
+# insofar as it held ...". Only that holding is overruled; a brief that relies on another
+# part of the case cites good law. So code does not flag these by itself: the AI judge
+# reads the sentence and decides which part the brief relies on.
+PARTIAL_OVERRULE_PHRASES = ["to the extent", "insofar as", "in so far as", "inasmuch as it held"]
+# ...but when the brief's words around the citation share at least this share of the
+# overruled holding's content words, the brief relies on that holding: code flags OVERRULED
+# as for a full overruling. Measured on the practice and golden sets: relies on the
+# overruled holding 0.33-0.83, relies on the part left in force 0.17.
+PARTIAL_OVERLAP_MIN = 0.3
 
 # DAY1 (facilitator question): which ruling's text the evidence comes from.
 #   "overruling" -> the overruling sentence in the later ruling
@@ -355,8 +369,10 @@ TOKEN_RE = re.compile(r"\b[A-Z][A-Z0-9]{2,}(?:[-_][A-Z0-9]+)+\b")  # BLUE-HERON-
 # ---------------------------------------------------------------- extraction
 OCR_MIN_CHARS = 40             # a page with fewer visible chars is treated as a scan
 # (a real text page has hundreds of chars; a scan has 0 or just a page number)
-OCR_IMAGE_AREA = 0.30          # an image covering more of the page is OCR'd
-# (a big image may hold brief text, e.g. a pasted paragraph with a citation in it)
+OCR_IMAGE_AREA = 0.05          # an image covering more of the page is OCR'd
+# (a pasted paragraph or a small inset quoting a single citation can be a thin strip,
+# well under a third of the page; 0.30 missed a ~7.6%-area inset holding a real citation)
+OCR_MAX_IMAGES_PER_PAGE = 3    # images OCR'd per text page, largest first (logos are small)
 OCR_DPI = 200                  # render quality for OCR: sharp enough to read, small to send
 OCR_MAX_WORKERS = 4            # pages OCR'd at the same time (speed vs. Textract limits)
 HIDDEN_MIN_FONT = 3.0          # pt
