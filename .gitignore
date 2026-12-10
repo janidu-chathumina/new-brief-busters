@@ -29,3 +29,12 @@ runs/
 my-requests.jsonl
 .claude/
 .idea
+
+# Brief Auditor (team rule: never commit real data, answers or local scratch)
+**/practice-brief-*
+answers.jsonl.real
+.bedrock_agentcore.yaml
+*.pyc
+.pytest_cache/
+*.template-backup
+gateway/dist/
