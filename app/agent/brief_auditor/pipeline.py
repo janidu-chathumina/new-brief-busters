@@ -19,6 +19,7 @@ import json
 import logging
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlsplit
 
 from . import config, security
@@ -76,11 +77,19 @@ def reconcile_with_gateway(items, db, stats: dict) -> None:
       FABRICATED_CASE would be a confident wrong flag).
     Disagreements are logged as warnings so they can be checked.
     """
-    # Every key once, in order (dict.fromkeys removes repeats but keeps the order).
-    keys = list(dict.fromkeys(u.key for it in items for u in it.uses))
-    gw = lookup_citations(keys, stats)
+    _apply_gateway(items, db, lookup_citations(_gateway_keys(items), stats))
+
+
+def _gateway_keys(items) -> list[str]:
+    """Every citation key once, in order (dict.fromkeys removes repeats but keeps the order)."""
+    return list(dict.fromkeys(u.key for it in items for u in it.uses))
+
+
+def _apply_gateway(items, db, gw) -> list:
+    """Apply a Gateway answer (see reconcile_with_gateway). Returns the items whose record changed."""
+    changed = []
     if gw is None:
-        return  # Gateway not available: keep the local lookup results
+        return changed  # Gateway not available: keep the local lookup results
     for it in items:
         # case_ids the Gateway gave for any use of this item (parallel cites included).
         ids = [gw.get(u.key) for u in it.uses if gw.get(u.key)]
@@ -92,8 +101,10 @@ def reconcile_with_gateway(items, db, stats: dict) -> None:
                 if rec:
                     log.warning("gateway/local disagree on %s: using %s", it.key, ids[0])
                     it.record = rec
+                    changed.append(it)
         elif it.record is not None:
             log.warning("gateway found no record for %s but the local index did; keeping local", it.key)
+    return changed
 
 
 def _cannot_verify_breakdown(resp: dict, findings: dict, items, diagnostics: dict) -> dict:
@@ -219,23 +230,31 @@ def audit_with_stats(request: dict) -> tuple[dict, dict]:
             stats["total"] = round(time.monotonic() - t0, 3)
             return abstain(f"could not read page(s) {unread} of the brief (scanned image)"), stats
 
-        # Step 4: one Gateway lookup per brief; the local index is the fallback.
-        s = time.monotonic()
-        reconcile_with_gateway(items, db, stats)
-        stage("gateway", s)
+        # Step 4: one Gateway lookup per brief, started in the background: checks and the
+        # judge run on the local records meanwhile (the Gateway took 1-2.5 s per brief, up
+        # to 9 s cold, in the exam logs, all on the request's clock). Its answer is applied
+        # after the judge; an item whose record it changes is checked and judged again, so
+        # the answers are the same as when the lookup ran first.
+        gw_stats: dict = {}
+        gw_pool = ThreadPoolExecutor(max_workers=1)
+        gw_future = gw_pool.submit(lookup_citations, _gateway_keys(items), gw_stats)
+        gw_pool.shutdown(wait=False)
+
+        def check_all(its) -> None:
+            for it in its:
+                try:
+                    findings[it.key] = run_checks(it, db, as_of)
+                except Exception as e:  # one bad item must not sink the brief
+                    # Only the error type is logged, never brief text (the brief is
+                    # untrusted data). No findings means no positive proof, so the item
+                    # cannot become VERIFIED.
+                    log.warning("checks failed for %s: %s", it.key, type(e).__name__)
+                    findings[it.key] = [Finding("CHECK_ERROR", "the code checks crashed for this item")]
 
         # Step 5: code checks, item by item.
         s = time.monotonic()
         findings = {}
-        for it in items:
-            try:
-                findings[it.key] = run_checks(it, db, as_of)
-            except Exception as e:  # one bad item must not sink the brief
-                # Only the error type is logged, never brief text (the brief is
-                # untrusted data). No findings means no positive proof, so the item
-                # cannot become VERIFIED.
-                log.warning("checks failed for %s: %s", it.key, type(e).__name__)
-                findings[it.key] = [Finding("CHECK_ERROR", "the code checks crashed for this item")]
+        check_all(items)
         stage("checks", s)
 
         # Step 6: the AI judge, for every citation with ruling text, exact quotes too (parallel
@@ -243,6 +262,20 @@ def audit_with_stats(request: dict) -> tuple[dict, dict]:
         s = time.monotonic()
         judgements = judge_items(items, findings, db, as_of, deadline, stats)
         stage("judge", s)
+
+        # Step 4, end: wait for the Gateway (it has its own hard timeout) and apply it.
+        s = time.monotonic()
+        try:
+            gw = gw_future.result()
+        except Exception as e:  # lookup_citations catches its own errors; this is a guard
+            gw_stats["gateway"] = f"error: {type(e).__name__}"
+            gw = None
+        stats.update(gw_stats)
+        changed = _apply_gateway(items, db, gw)
+        if changed:
+            check_all(changed)
+            judgements.update(judge_items(changed, findings, db, as_of, deadline, stats))
+        stage("gateway", s)
         # Per item, for the exam logs: the code finding codes and the judge's own verdict
         # (before the verdict rules). Codes and labels only, no brief or ruling text.
         # Why: the logs then show WHY an item ended CANNOT_VERIFY (a code fact that

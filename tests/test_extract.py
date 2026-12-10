@@ -451,7 +451,8 @@ def test_a_scan_with_a_short_text_layer_is_ocrd_and_words_are_logged(monkeypatch
     OCR text has many more words, so it is kept. page_words logs the 7.
     """
     from brief_auditor import extract
-    data, _ = _strip_page("Appellant's Opening Brief, Case No. 24-118, filed March", [])
+    # the scan itself is a page image under the short text layer
+    data, _ = _strip_page("Appellant's Opening Brief, Case No. 24-118, filed March", [(0.8, 0.6)])
     body = "The court held that written notice is required. " * 6 + "Harlow v. Benning, 412 Dun. Rep. 3d 218."
     monkeypatch.setattr(extract, "_ocr", lambda png, pno, sha: body)
     monkeypatch.setattr(config, "OCR_MODE", "textract")
@@ -469,6 +470,18 @@ def test_a_short_real_page_is_not_doubled_by_ocr(monkeypatch):
     monkeypatch.setattr(config, "OCR_MODE", "textract")
     out = extract_brief(data, "pdf")
     assert out.ocr_pages == [] and out.text.count("Respectfully") == 1
+
+
+def test_a_short_page_with_no_image_is_not_sent_to_ocr(monkeypatch):
+    """A short text page with no image and no vector drawing has nothing OCR could add, so
+    no OCR call is made (exam brief 11's 28-word last page cost 1-8 s per run)."""
+    from brief_auditor import extract
+    data, _ = _strip_page("Respectfully submitted, Jane Roe, Counsel for Appellant, dated March", [])
+    calls = []
+    monkeypatch.setattr(extract, "_ocr", lambda png, pno, sha: calls.append(pno) or "")
+    monkeypatch.setattr(config, "OCR_MODE", "textract")
+    out = extract_brief(data, "pdf")
+    assert calls == [] and out.ocr_pages == [] and "Respectfully" in out.text
 
 
 def test_a_big_page_image_is_sent_as_jpeg_under_the_size_limit(monkeypatch):

@@ -493,6 +493,9 @@ OCR_IMAGE_AREA = 0.05          # an image covering more of the page is OCR'd
 # words than the text layer, so a short real page (signature block) is not doubled.
 OCR_MIN_WORDS = 30
 OCR_EXTRA_WORDS = 15
+# A short page with no image and fewer vector drawings than this is not sent to OCR
+# (text drawn as vector shapes gives many drawings, so such a page is still read).
+OCR_SHORT_PAGE_MAX_DRAWINGS = 20
 # A wide, thin image (a one-line citation pasted as a picture) is OCR'd even under
 # OCR_IMAGE_AREA: over OCR_STRIP_AREA of the page and at least OCR_STRIP_WIDTH of its width.
 OCR_STRIP_AREA = 0.006
