@@ -6,10 +6,29 @@ from brief_auditor import config, llm
 
 def test_bedrock_is_default_and_keeps_its_settings(monkeypatch):
     monkeypatch.setattr(config, "LLM_PROVIDER", "bedrock")
-    m = llm.build_model("some-model", 123)
+    m = llm.build_model("global.anthropic.claude-haiku-4-5-20251001-v1:0", 123)
     assert type(m).__name__ == "BedrockModel"
     cfg = m.get_config()
-    assert cfg["model_id"] == "some-model" and cfg["max_tokens"] == 123 and cfg["temperature"] == 0
+    assert cfg["model_id"].endswith("haiku-4-5-20251001-v1:0") and cfg["max_tokens"] == 123
+    assert cfg["temperature"] == 0
+
+
+def test_bedrock_drops_temperature_for_models_that_reject_it(monkeypatch):
+    """Sonnet 5 and Opus 4.7+ removed temperature: sending it is a ValidationException.
+
+    Strands leaves a field out of inferenceConfig when it is None, so dropping the
+    parameter is how those models are called. An unknown ID is treated as new (drop it):
+    leaving temperature out works everywhere, sending it fails the whole call. Escalation
+    to claude-sonnet-5-5 failed on every item before this.
+    """
+    monkeypatch.setattr(config, "LLM_PROVIDER", "bedrock")
+    for model_id in ("global.anthropic.claude-sonnet-5-5", "global.anthropic.claude-opus-4-7",
+                     "some-model-we-have-never-seen"):
+        assert llm.build_model(model_id, 123).get_config()["temperature"] is None, model_id
+    # Models that still take it keep it: temperature=0 is what makes the judge stable.
+    for model_id in ("global.anthropic.claude-haiku-4-5-20251001-v1:0",
+                     "global.anthropic.claude-sonnet-4-6"):
+        assert llm.build_model(model_id, 123).get_config()["temperature"] == 0, model_id
 
 
 def test_tr_builds_anthropic_model_with_fetched_key(monkeypatch):

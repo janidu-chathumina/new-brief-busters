@@ -23,7 +23,7 @@ from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlsplit
 
 from . import config, security
-from .assemble import abstain, all_cannot_verify, build_response, validate_response
+from .assemble import abstain, all_cannot_verify, build_response, support_page_check, validate_response
 from .casedb import get_db
 from .checks import codes, run_checks
 from .citations import find_items
@@ -281,9 +281,28 @@ def audit_with_stats(request: dict) -> tuple[dict, dict]:
         # Why: the logs then show WHY an item ended CANNOT_VERIFY (a code fact that
         # overruled the judge, or an unsure judge), without the brief itself.
         try:
-            stats["diag"] = {it.key: {"codes": sorted({f.code for f in findings.get(it.key, [])}),
+            # assemble.build_response adds one more finding per item (support_page_check,
+            # which can raise SUPPORT_OFF_PIN) before deciding, so the codes are collected
+            # the same way here. Logging the findings as they stand BEFORE that call hides
+            # the very code that decided the item: "501 U.S. 868" logged only NAME_MATCH
+            # while SUPPORT_OFF_PIN was what turned a 0.95 VERIFIED into CANNOT_VERIFY, and
+            # that took four rounds of guessing to find.
+            def _diag_codes(it):
+                f = list(findings.get(it.key, []))
+                extra = support_page_check(it, f, judgements.get(it.key), db)
+                if extra:
+                    f.append(extra)
+                return sorted({x.code for x in f})
+
+            stats["diag"] = {it.key: {"codes": _diag_codes(it),
                                       "uses": len(it.uses),
                                       "quotes": sum(1 for u in it.uses if u.quote),
+                                      # The phrase support_page_check and the evidence both
+                                      # key off. Without it a CANNOT_VERIFY from a code fact
+                                      # cannot be told apart from one caused by evidence
+                                      # that could not be cut.
+                                      "support": (judgements[it.key].support_quote or "")[:120]
+                                                 if judgements.get(it.key) else None,
                                       "judge": ([judgements[it.key].verdict, judgements[it.key].error_type,
                                                  round(float(judgements[it.key].confidence), 2)]
                                                 if judgements.get(it.key) else None)}
