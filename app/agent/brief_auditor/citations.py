@@ -36,10 +36,10 @@ _SUFFIX = r"(?:LLC|L\.L\.C\.|Inc\.|Co\.|Corp\.|Ltd\.|L\.P\.|N\.A\.|P\.C\.)"
 # (of, the, and, &, de, for, in, on) or ", Inc."-style endings.
 # Examples: "Smith", "Board of Educ.", "Acme Tools, Inc.", "Lee & Sons".
 _PARTY = rf"[A-Z][\w'&.\-]*(?:,\s+{_SUFFIX}|\s+(?:[A-Z][\w'&.\-]*|of|the|and|&|de|for|in|on))*"
-# A case name: "Party v. Party", e.g. "Smith v. Board of Educ.". [vV] (not re.I: _PARTY
-# needs case to tell a proper noun from ordinary text) because OCR of a small-caps "v."
-# in a scanned/imaged citation can come back as "V.".
-_NAME_RE = re.compile(rf"({_PARTY})\s+[vV]\.\s+({_PARTY})")
+# A case name: "Party v. Party", e.g. "Smith v. Board of Educ.". Lower-case "v." only:
+# a capital "V." is far more often a heading number ("Title V. Smith Co., 412 ...",
+# "Exhibit V. The court in Harlow, ...") and would make a false name and a false WRONG_NAME.
+_NAME_RE = re.compile(rf"({_PARTY})\s+v\.\s+({_PARTY})")
 # Statute / secondary-source markers in lower case (U.S.C, C.F.R, L. Rev, Code ...).
 _NON_CASE = [m.lower() for m in config.NON_CASE_MARKERS]
 _log = logging.getLogger(__name__)
@@ -475,7 +475,49 @@ def find_uses(doc: BriefDoc, db: CaseDB) -> list[CitationUse]:
         prev_cs = cs
         # The quote this citation introduces belongs to it, not to the next citation.
         prev_quote_end = qa[1] if qa and uses[-1].quote == qa[0] else 0
-    return uses
+    return sorted(uses + _id_uses(text, uses), key=lambda u: u.start)
+
+
+# A short form that repeats the citation just before it: "Id.", "Id. at 548", "id. at 9".
+_ID_RE = re.compile(r"(?<![A-Za-z])[Ii]d\.(?=[\s,:;)]|$)")
+
+
+def _id_uses(text: str, uses: list[CitationUse]) -> list[CitationUse]:
+    """Extra uses for "Id." short forms that carry a quote ("Id. at 548: “...”").
+
+    "Id." means the authority cited just before, so its quote is checked against that
+    ruling: an altered quote in a later short form is a MISQUOTE of that case (golden
+    brief repeat-with-altered-quote). Only an Id. with a quote adds a use; it has the
+    previous citation's key, so it joins that item (no new item). The quote is the one
+    the Id. introduces ("Id. at 548: “...”") or one right before it with no full sentence
+    between ("“...” Id. at 548."). Without "at N" the previous citation's pins count.
+    An Id. more than 800 characters after its citation is skipped (too far to be sure
+    what it refers to).
+    """
+    out: list[CitationUse] = []
+    for m in _ID_RE.finditer(text):
+        prev = [u for u in uses if u.end <= m.start()]
+        if not prev or m.start() - prev[-1].end > 800:
+            continue
+        u = prev[-1]
+        # Another full citation between the citation and the Id. would be the one meant.
+        if any(u.end <= x.start < m.start() for x in uses if x is not u):
+            continue
+        pins, after = _pins(text, m.end())
+        qa = _quote_after_span(text, after)
+        quote = qa[0] if qa else None
+        if quote is None:
+            window = text[u.end:m.start()]
+            pos = _quote_backwards(window)
+            if pos and not _SENTENCE_END_RE.search(window[pos[1] + 1:]):
+                quote = re.sub(r"\s+", " ", window[pos[0] + 1:pos[1]]).strip()
+        if not quote:
+            continue
+        out.append(CitationUse(
+            key=u.key, volume=u.volume, reporter=u.reporter, first_page=u.first_page,
+            pins=pins or list(u.pins), start=m.start(), end=m.end(), brief_case_name=None,
+            quote=quote, context=text[max(u.start, m.start() - 300):(qa[1] if qa else after)]))
+    return out
 
 
 def find_items(doc: BriefDoc, db: CaseDB) -> list[CitationItem]:

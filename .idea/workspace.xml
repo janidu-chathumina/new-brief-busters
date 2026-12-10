@@ -5,7 +5,14 @@
   </component>
   <component name="ChangeListManager">
     <list default="true" id="a3cfc27d-6b48-4354-b692-04eaef3f5f32" name="Changes" comment="">
-      <change beforePath="$PROJECT_DIR$/.idea/workspace.xml" beforeDir="false" afterPath="$PROJECT_DIR$/.idea/workspace.xml" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/app/agent/brief_auditor/assemble.py" beforeDir="false" afterPath="$PROJECT_DIR$/app/agent/brief_auditor/assemble.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/app/agent/brief_auditor/casedb.py" beforeDir="false" afterPath="$PROJECT_DIR$/app/agent/brief_auditor/casedb.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/app/agent/brief_auditor/checks.py" beforeDir="false" afterPath="$PROJECT_DIR$/app/agent/brief_auditor/checks.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/app/agent/brief_auditor/config.py" beforeDir="false" afterPath="$PROJECT_DIR$/app/agent/brief_auditor/config.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/app/agent/brief_auditor/judge.py" beforeDir="false" afterPath="$PROJECT_DIR$/app/agent/brief_auditor/judge.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/test_assemble.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/test_assemble.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/test_checks.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/test_checks.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tools/build_overrule_map.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/build_overrule_map.py" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/tools/eval/run.py" beforeDir="false" afterPath="$PROJECT_DIR$/tools/eval/run.py" afterDir="false" />
     </list>
     <option name="SHOW_DIALOG" value="false" />

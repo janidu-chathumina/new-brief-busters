@@ -313,6 +313,27 @@ def _cut_at_ends(norm: str, m: re.Match, quote: str) -> str:
     return " | ".join(out)
 
 
+# Words that limit or reverse a rule. A quote that stops ("...") before such words states
+# the rule without its condition: "evidence that the hazard existed …" drops "long enough
+# that ...". Cut at the start or end of a quote, any of these counts; left out in the
+# middle, only the strongest (negation and exceptions), because a middle omission often
+# just skips a citation or an aside.
+_LIMIT_END_RE = re.compile(r"\b(unless|except|only|not|never|no|if|until|provided|enough|without|absent|"
+                           r"within|before|after|when|whenever|so long|as long|but|however|subject to)\b", re.I)
+_LIMIT_MID_RE = re.compile(r"\b(not|never|no|unless|except|only|without)\b", re.I)
+
+
+def drops_qualifier(detail: str) -> str | None:
+    """The first limiting word an ellipsis drops, or None. `detail` is locate_quote's
+    left-out text ("end cut: ... | start cut: ... | middle piece | ...")."""
+    for part in (x.strip() for x in detail.split("|")):
+        is_end = part.startswith(("end cut:", "start cut:"))
+        m = (_LIMIT_END_RE if is_end else _LIMIT_MID_RE).search(part.split(":", 1)[1] if is_end else part)
+        if m:
+            return m.group(1).lower()
+    return None
+
+
 def _word_diff(brief: list[str], ruling: list[str]) -> str:
     """Describe word differences: "brief 'x' vs ruling 'y'; ...", at most 400 characters.
 
@@ -422,6 +443,9 @@ def run_checks(item: CitationItem, db: CaseDB, as_of: str) -> list[Finding]:
                 out.append(Finding("QUOTE_KEYWORD_CHANGE", kc, span=span))
             if code == "QUOTE_EXACT" and detail:
                 out.append(Finding("QUOTE_ELLIPSIS", f"left out: {detail}", span=span))
+                dropped = drops_qualifier(detail)
+                if dropped:
+                    out.append(Finding("ELLIPSIS_DROPS_LIMIT", f"the ellipsis drops '{dropped}'", span=span))
             if qspan is None or code == "QUOTE_EXACT":
                 qspan = span
                 _page_findings(out, db, rec, u, span)

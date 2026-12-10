@@ -381,3 +381,30 @@ def test_rule_E18_docx_indented_paragraph():
     assert len(doc.block_quotes) == 1
     s, e = doc.block_quotes[0]
     assert doc.text[s:e].startswith("We hold") and doc.text[s:e].endswith("come to an end.")
+
+
+def test_every_inset_image_on_a_text_page_is_ocrd_largest_first(monkeypatch):
+    """A text page with a small logo and two insets: both insets are OCR'd, the logo is not.
+
+    Golden brief water-inset: a citation sits only inside a ~7.6%-of-page inset, so the
+    threshold is 5%. With a low threshold a page can have several qualifying images, and
+    reading only the first one found could skip the inset that holds the citation.
+    """
+    from brief_auditor import extract
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((72, 72), "The tenant relies on the cases shown in the figures below. " * 3)
+    pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 20, 20), 0)
+    pix.clear_with(200)
+    w, h = page.rect.width, page.rect.height
+    page.insert_image(pymupdf.Rect(20, 20, 20 + w * 0.1, 20 + h * 0.1), pixmap=pix, keep_proportion=False)  # logo, 1%
+    page.insert_image(pymupdf.Rect(72, 200, 72 + w * 0.5, 200 + h * 0.16), pixmap=pix, keep_proportion=False)  # inset A, 8%
+    page.insert_image(pymupdf.Rect(72, 400, 72 + w * 0.6, 400 + h * 0.2), pixmap=pix, keep_proportion=False)  # inset B, 12%
+    data = doc.tobytes()
+    seen = []
+    monkeypatch.setattr(extract, "_render", lambda pg, bbox: repr(round((bbox[2] - bbox[0]) / w, 1)).encode())
+    monkeypatch.setattr(extract, "_ocr", lambda png, pno, sha: seen.append(png) or f"Inset {png.decode()} text.")
+    monkeypatch.setattr(config, "OCR_MODE", "textract")
+    out = extract_brief(data, "pdf")
+    assert sorted(seen) == [b"0.5", b"0.6"]                 # both insets, not the logo
+    assert "Inset 0.6 text." in out.text and "Inset 0.5 text." in out.text and out.ocr_pages == [1]

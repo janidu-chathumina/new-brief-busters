@@ -231,3 +231,25 @@ def test_lost_findings_cannot_hide_item_facts():
     unavailable = {"id": "u", "text": "", "text_status": "unavailable"}
     assert decide(_item(unavailable), [], j)[:2] == ("CANNOT_VERIFY", None)
     assert decide(_item({"id": "e", "text": "", "text_status": "available"}), [], j)[:2] == ("CANNOT_VERIFY", None)
+
+
+def test_ellipsis_limit_blocks_verified_and_page_guard():
+    """A model VERIFIED is not kept when the ellipsis drops a limit (a wrong VERIFIED is -1), and
+    a model WRONG_PAGE is not kept when no checkable pin exists (golden supervisor-exemption:
+    "65 Dun. 139", a parallel-reporter citation with no pin)."""
+    from brief_auditor.assemble import decide
+    from brief_auditor.datatypes import CitationItem, CitationUse
+    rec = {"text_status": "available", "text": "x"}
+
+    def it(pins):
+        u = CitationUse(key="65 Dun. 139", volume=65, reporter="Dun.", first_page=139, pins=pins, start=0, end=11,
+                        brief_case_name=None, quote="q", context="")
+        return CitationItem(key="65 Dun. 139", uses=[u], record=rec)
+    f = [Finding("NAME_MATCH", ""), Finding("QUOTE_EXACT", ""), Finding("QUOTE_ELLIPSIS", "end cut: long enough"),
+         Finding("ELLIPSIS_DROPS_LIMIT", "enough"), Finding("PAGE_OK", "")]
+    assert decide(it([209]), f, Judgement("VERIFIED", None, None, 0.95, ""))[0] == "CANNOT_VERIFY"
+    assert decide(it([209]), f, Judgement("FLAGGED", "MISQUOTE", None, 0.8, ""))[:2] == ("FLAGGED", "MISQUOTE")
+    g = [Finding("NAME_MATCH", ""), Finding("QUOTE_EXACT", "")]
+    assert decide(it([]), g, Judgement("FLAGGED", "WRONG_PAGE", None, 0.9, ""))[1] != "WRONG_PAGE"
+    assert decide(it([140]), g + [Finding("PAGE_UNCHECKED", "")],
+                  Judgement("FLAGGED", "WRONG_PAGE", None, 0.9, ""))[1] != "WRONG_PAGE"

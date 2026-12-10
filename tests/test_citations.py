@@ -330,8 +330,28 @@ def test_previous_citations_quote_is_not_reused(tiny_db):
     assert find_uses(doc_of(t), tiny_db)[0].quote == q1
 
 
-def test_ocr_capital_v_case_name_is_found(tiny_db):
-    """A case name OCR'd as "Harlow V. Benning" is still read as the citation's name."""
+def test_heading_number_v_is_not_a_case_name(tiny_db):
+    """A heading such as "Title V." or "Exhibit V." before a citation is not read as "X v. Y"."""
     from brief_auditor.citations import find_uses
-    u = find_uses(doc_of("See Harlow V. Benning, 412 Dun. Rep. 3d 218, 220."), tiny_db)[0]
-    assert u.brief_case_name and u.brief_case_name.lower() == "harlow v. benning"
+    for t in ("The court in Title V. Smith Co., 412 Dun. Rep. 3d 218, held so.",
+              "As shown in Exhibit V. The court in Harlow, 412 Dun. Rep. 3d 218, held so."):
+        assert find_uses(doc_of(t), tiny_db)[0].brief_case_name is None
+
+
+def test_id_short_form_quote_joins_the_cited_case(tiny_db):
+    """ "Id. at 220: “...”" quotes the case cited just before: its quote is checked against that
+    ruling (golden repeat-with-altered-quote: a later Id. quote is the only error). An Id.
+    without a quote adds nothing, and no Id. ever makes a new item."""
+    from brief_auditor.citations import find_uses
+    q = "a landlord who accepts rent never waives a breach"
+    t = (f"Harlow v. Benning, 412 Dun. Rep. 3d 218, 219 (2019) held that waiver applies. "
+         f"Rent was paid. Id. at 220: “{q}” The tenant stayed.")
+    items = find_items(doc_of(t), tiny_db)
+    assert len(items) == 1 and len(items[0].uses) == 2
+    idu = items[0].uses[1]
+    assert idu.key == "412 Dun. Rep. 3d 218" and idu.pins == [220] and idu.quote == q
+    # quote before the Id., no sentence between
+    t = f"Harlow v. Benning, 412 Dun. Rep. 3d 218 (2019). The court added “{q}” Id. at 221."
+    assert [u.quote for u in find_uses(doc_of(t), tiny_db)] == [None, q]
+    # an Id. with no quote adds no use
+    assert len(find_uses(doc_of("Harlow v. Benning, 412 Dun. Rep. 3d 218 (2019). Id. at 220."), tiny_db)) == 1

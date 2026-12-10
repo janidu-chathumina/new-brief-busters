@@ -153,10 +153,14 @@ _PLAIN = {
     "QUOTE_NOT_FOUND": "Quote not found in the ruling",
     "QUOTE_KEYWORD_CHANGE": "Meaning-changing word difference",
     "QUOTE_ELLIPSIS": "Quote uses an ellipsis",
+    "ELLIPSIS_DROPS_LIMIT": ("The ellipsis drops a word that limits or reverses the rule (a condition, "
+                             "exception or negation): the quote then states a broader rule than the court did, "
+                             "which is a MISQUOTE unless the dropped words are clearly irrelevant"),
     "PAGE_OK": "Pinpoint page contains the quote",
     "PAGE_MISMATCH": "Pinpoint page does NOT contain the quote",
     "PIN_OUT_OF_RANGE": "Pinpoint page is outside the ruling",
-    "PAGE_UNCHECKED": "Page not checked",
+    "PAGE_UNCHECKED": ("Page not checked: the pin is in a parallel reporter, whose page numbers differ "
+                       "from the ruling's page markers. Do NOT flag WRONG_PAGE for it"),
     "IN_DISSENT": "Quoted words are in a DISSENT",
     "OVERRULE_CANDIDATE": "A later ruling (on or before the as-of date) says it overrules this case",
     "OVERRULED_OTHER_GROUNDS": "A later ruling overruled this case ON OTHER GROUNDS",
@@ -185,7 +189,9 @@ def build_prompt(item: CitationItem, findings: list[Finding], db: CaseDB, as_of:
     safe = security.sanitize_for_prompt  # every brief-derived string goes through it
     lines = [f"AS-OF DATE: {as_of}",
              f"CITATION: {safe(item.key)}",
-             f"DATABASE RECORD: {rec.get('case_name')} | {rec.get('court')} | decided {rec.get('date_filed')} | pages {lo}-{hi}",
+             f"DATABASE RECORD: {rec.get('case_name')} | {rec.get('court')} | decided {rec.get('date_filed')} | "
+             f"pages {lo}-{hi} (in {(rec.get('citations') or ['?'])[0]}; another reporter's citation, "
+             f"such as a parallel one, has its own page numbers, which are not a WRONG_PAGE)",
              "", "<brief_excerpt>"]
     for u in item.uses[:5]:  # every use of the case (up to 5): an error in any one counts
         lines.append(f"- printed name: {safe(u.brief_case_name) or '(none)'} | pin: {u.pins or '(none)'}")

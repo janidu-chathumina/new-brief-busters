@@ -411,3 +411,14 @@ def test_ocr_capital_v_in_a_case_name_still_matches():
     """OCR can read the small-caps "v." of a scanned citation as "V."; the name still matches."""
     sc, _ = name_compare("Harlow V. Benning", "Harlow v. Benning")
     assert sc >= 0.8
+
+
+def test_ellipsis_that_drops_a_limit_is_found():
+    """An ellipsis that cuts off a condition or exception is reported (golden grocery-quotation:
+    "…the hazard existed …" drops "long enough that …"); a harmless cut is not."""
+    from brief_auditor.checks import drops_qualifier
+    assert drops_qualifier("end cut: long enough that a reasonably attentive operator would have found it") == "enough"
+    assert drops_qualifier("start cut: Unless the lease says otherwise,") == "unless"
+    assert drops_qualifier("as the trial court found") is None              # middle: an aside
+    assert drops_qualifier("end cut: for that breach") is None
+    assert drops_qualifier("was not") == "not"                                # middle negation

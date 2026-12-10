@@ -2,11 +2,11 @@
 
 test_judge.py replaces the whole model call. This file goes one level deeper: it runs the
 real Strands Agent and BedrockModel code in judge.py, and only swaps the low-level Bedrock
-client for a fake one that streams back a ready-made tool-use answer.
+client for a fake one that streams back a ready-made plain-JSON answer.
 
 Why these tests matter:
-- They prove that structured output (verdict, error_type, support_quote, confidence,
-  reason) comes back through Strands into our Judgement, so a Strands version change or a
+- They prove that the JSON answer (verdict, error_type, support_quote, confidence,
+  reason) comes back through Strands into our Judgement, with no tool offered to the model, so a Strands version change or a
   wrong field name shows up before Day 1, not in the exam.
 - They check what we send to Bedrock: the right model ID (Haiku) and temperature 0, so
   answers are stable and cheap.
@@ -28,21 +28,20 @@ from conftest import doc_of  # noqa: E402
 
 
 def fake_client(args, calls):
-    """Build a fake Bedrock client whose converse_stream returns one tool-use answer.
+    """Build a fake Bedrock client whose converse_stream returns one plain-text JSON answer.
 
-    `args` is the JSON the "model" puts into the structured-output tool. Every request is
-    saved in `calls`, so tests can check the model ID and settings we sent.
+    `args` is the JSON the "model" writes as its reply. Every request is saved in `calls`,
+    so tests can check the model ID and settings we sent. The judge must offer NO tools:
+    a tool call outside the Gateway lowers the Architecture score.
     """
     class C:
         def converse_stream(self, **req):
             calls.append(req)
-            # Strands offers the structured output as a tool; answer by "calling" that tool
-            name = req["toolConfig"]["tools"][0]["toolSpec"]["name"]
-            # the same stream events Bedrock sends: start, tool input, stop, then token usage
+            assert "toolConfig" not in req, "the judge must not offer the model a tool"
+            # the same stream events Bedrock sends: start, text, stop, then token usage
             ev = [{"messageStart": {"role": "assistant"}},
-                  {"contentBlockStart": {"start": {"toolUse": {"toolUseId": "t1", "name": name}}}},
-                  {"contentBlockDelta": {"delta": {"toolUse": {"input": json.dumps(args)}}}},
-                  {"contentBlockStop": {}}, {"messageStop": {"stopReason": "tool_use"}},
+                  {"contentBlockDelta": {"delta": {"text": json.dumps(args)}}},
+                  {"contentBlockStop": {}}, {"messageStop": {"stopReason": "end_turn"}},
                   {"metadata": {"usage": {"inputTokens": 900, "outputTokens": 40, "totalTokens": 940},
                                 "metrics": {"latencyMs": 3}}}]
             return {"stream": iter(ev)}
