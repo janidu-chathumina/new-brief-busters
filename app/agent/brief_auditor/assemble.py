@@ -30,7 +30,7 @@ from .textnorm import norm_gate
 # (Each one is a proven problem, so "all good" cannot be right.)
 HARD_ERRORS = {"NAME_MISMATCH", "PAGE_MISMATCH", "PIN_OUT_OF_RANGE", "QUOTE_KEYWORD_CHANGE",
                "OVERRULE_CANDIDATE", "IN_DISSENT", "QUOTE_NOT_FOUND", "SUPPORT_OFF_PIN",
-               "ELLIPSIS_DROPS_LIMIT"}
+               "ELLIPSIS_DROPS_LIMIT", "IN_CONCURRENCE"}
 # A model FLAGGED of these types is not trusted when code proved the opposite fact.
 # Example: the model says MISQUOTE, but code found the quote word for word (QUOTE_EXACT).
 CONTRADICTED_BY = {"MISQUOTE": {"QUOTE_EXACT"}, "WRONG_PAGE": {"PAGE_OK"},
@@ -200,10 +200,9 @@ def pick_evidence(verdict: str, et: str | None, item: CitationItem, f: list[Find
         for x in f:
             if x.code == code and x.span and x.record_id is None:
                 return _sentence(db, rec, x.span)
-    # the court's own holding sentence (before any dissent)
-    ds = db.dissent_start(rec)
+    # the court's own holding sentence (not in a dissent or a concurrence)
     for m in re.finditer(r"\b(?:we|We) (?:hold|conclude)\b", text):
-        if ds is None or m.start() < ds:
+        if db.opinion_kind(rec, m.start()) == "majority":
             return _sentence(db, rec, (m.start(), m.end()))
     use = item.uses[0]
     if use.pins:

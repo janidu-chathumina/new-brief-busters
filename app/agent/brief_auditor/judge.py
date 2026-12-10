@@ -52,7 +52,7 @@ Answer with a verdict:
   MISREPRESENTED_HOLDING (the brief says the court held something it did not, the opposite, or what only a dissent said);
   OVERRULED (a later ruling decided on or before the as-of date overruled it on the point cited).
 - CANNOT_VERIFY: the passages do not let you decide. Prefer this over guessing: a confident wrong VERIFIED is the worst outcome.
-Rules: quotations with [brackets] or ellipses are accurate only if the meaning is unchanged. A case overruled on other grounds, or only in part ("to the extent it held ...", "insofar as ..."), is still good law for the points that were not overruled. What only a dissent said is not the court's holding. Trust the CODE FINDINGS for exact facts (pages, word differences, dates).
+Rules: quotations with [brackets] or ellipses are accurate only if the meaning is unchanged. A case overruled on other grounds, or only in part ("to the extent it held ...", "insofar as ..."), is still good law for the points that were not overruled. What only a dissent or a concurrence said is not the court's holding. Trust the CODE FINDINGS for exact facts (pages, word differences, dates).
 support_quote: copy a short exact phrase (10-30 words) from the RULING passages that supports your verdict, or null. Never copy from the brief.
 Output: reply with ONLY one JSON object and no other text:
 {"verdict": "VERIFIED" | "FLAGGED" | "CANNOT_VERIFY", "error_type": one of the error types above or null, "support_quote": "..." or null, "confidence": a number from 0 to 1, "reason": "at most 25 words"}
@@ -86,11 +86,15 @@ def _passages(item: CitationItem, findings: list[Finding], db: CaseDB) -> list[t
     # windows the model saw only ~2/3 of it on average (38% of one 936-char ruling) and
     # answered CANNOT_VERIFY when the supporting sentence was in the part it did not see.
     if len(text) <= config.FULL_RULING_CHARS:
-        ds = db.dissent_start(rec)
-        if ds:
-            return [("the whole ruling: majority opinion", 0, ds),
-                    ("the whole ruling: the rest (inside a DISSENT)", ds, len(text))]
-        return [("the whole ruling", 0, len(text))]
+        spans = db.opinion_spans(rec)
+        if not spans:
+            return [("the whole ruling", 0, len(text))]
+        # Cut the ruling at every span edge; label each part by the opinion it is in.
+        cuts = sorted({0, len(text)} | {x for s, e, _ in spans for x in (s, e)})
+        label = {"dissent": "inside a DISSENT", "concurrence": "inside a CONCURRENCE (not the holding)",
+                 "majority": "majority opinion"}
+        return [(f"the whole ruling, part {i + 1}: {label[db.opinion_kind(rec, a)]}", a, b)
+                for i, (a, b) in enumerate(zip(cuts, cuts[1:])) if b > a]
     use = primary_use(item, db)
     out: list[tuple[str, int, int]] = []
 
@@ -146,10 +150,15 @@ def _passages(item: CitationItem, findings: list[Finding], db: CaseDB) -> list[t
         label = "passage closest to the brief's statement" if rank == 0 else \
             "another passage sharing words with the brief's statement"
         add(label, s, e)
-    ds = db.dissent_start(rec)
-    # Keep at most MAX_PASSAGES windows and mark any that start inside the dissent.
-    return [(lbl + (" (inside a DISSENT)" if ds is not None and s >= ds else ""), s, e)
-            for lbl, s, e in out[: config.MAX_PASSAGES]]
+    # Keep at most MAX_PASSAGES windows and mark any that start inside a separate opinion.
+    def mark(s: int) -> str:
+        kind = db.opinion_kind(rec, s)
+        if kind == "dissent":
+            return " (inside a DISSENT)"
+        if kind == "concurrence":
+            return " (inside a CONCURRENCE, not the holding)"
+        return ""
+    return [(lbl + mark(s), s, e) for lbl, s, e in out[: config.MAX_PASSAGES]]
 
 
 # Plain-English text for each code finding. The model reads these lines in the prompt,
@@ -172,6 +181,8 @@ _PLAIN = {
     "PAGE_UNCHECKED": ("Page not checked: the pin is in a parallel reporter, whose page numbers differ "
                        "from the ruling's page markers. Do NOT flag WRONG_PAGE for it"),
     "IN_DISSENT": "Quoted words are in a DISSENT",
+    "IN_CONCURRENCE": "Quoted words are in a CONCURRING opinion (one judge's view, not the court's "
+                      "holding) and the brief presents them as the court's",
     "OVERRULE_CANDIDATE": "A later ruling (on or before the as-of date) says it overrules this case",
     "OVERRULED_OTHER_GROUNDS": "A later ruling overruled this case ON OTHER GROUNDS",
     "OVERRULED_IN_PART": ("A later ruling (on or before the as-of date) overruled ONLY PART of this case "

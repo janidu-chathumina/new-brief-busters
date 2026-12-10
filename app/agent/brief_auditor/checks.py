@@ -449,9 +449,14 @@ def run_checks(item: CitationItem, db: CaseDB, as_of: str) -> list[Finding]:
             if qspan is None or code == "QUOTE_EXACT":
                 qspan = span
                 _page_findings(out, db, rec, u, span)
-            ds = db.dissent_start(rec)
-            if ds is not None and span[0] >= ds:
+            kind = db.opinion_kind(rec, span[0])
+            if kind == "dissent":
                 out.append(Finding("IN_DISSENT", "the quoted words are in a dissent, not the court's opinion", span=span))
+            # In a concurrence: one judge's view. Fine when the brief says so
+            # ("(Smith, J., concurring)"); otherwise it is quoted as the holding.
+            elif kind == "concurrence" and not re.search(r"concurr", u.context, re.I):
+                out.append(Finding("IN_CONCURRENCE", "the quoted words are in a concurring opinion (one "
+                                   "judge's view), not the court's opinion, and the brief does not say so", span=span))
     # every use counts: a repeat citation without a quote still has its pin checked
     seen_pins = set()
     for u in item.uses:

@@ -137,10 +137,26 @@ DISSENT_RE = re.compile(
     r"|^[ \t]*(?:\*\d+\s+)?DISSENT(?:ING OPINION)?\b",
     re.MULTILINE,
 )
-# Matches the start of a concurrence, e.g. "Justice Smith, with whom ..., concurring"
-# (the word "concurring" within 40 chars of the judge's name).
+# Matches the start of a concurrence, e.g. "Justice Smith, with whom ..., concurring":
+# "concurring" right after the name (or its "with whom ... joins" clause), so a caption line
+# such as "Justice Eakin joins this concurring and dissenting opinion" is not a heading.
+# Also "Smith, J., concurring" and a "CONCURRING OPINION" heading. A concurrence is one
+# judge's view, not the court's holding (checks.py: IN_CONCURRENCE).
 CONCUR_RE = re.compile(
-    r"^[ \t]*(?:\*\d+\s+)?(?:(?:CHIEF\s+)?JUSTICE|Justice|JUDGE|Judge)\s+[A-Z][A-Za-z'\-]+.{0,40}?concurring\b",
+    r"^[ \t]*(?:\*\d+\s+)?(?:(?:CHIEF\s+)?JUSTICE|Justice|JUDGE|Judge)\s+[A-Z][A-Za-z'\-]+"
+    r"(?:\s*,\s*with\s+whom\s+.{0,80}?)?\s*,?\s+concurring\b"
+    r"|^[ \t]*(?:\*\d+\s+)?[A-Z][A-Za-z'\-]+\s*,\s*(?:C\.\s*)?J\.\s*,\s*concurring\b"
+    r"|^[ \t]*(?:\*\d+\s+)?CONCURR(?:ING OPINION|ENCE)\b",
+    re.MULTILINE,
+)
+# Matches the start of the court's own opinion: a heading line "OPINION", "OPINION OF THE
+# COURT", "MAJORITY OPINION" or "PER CURIAM", a slip-opinion page header "Opinion of the
+# Court", or "Justice X delivered the opinion of the Court" / "announced the judgment of
+# the Court". It ends a dissent or concurrence span (casedb.opinion_spans), so the majority
+# after a separate opinion is not marked as dissent.
+MAJORITY_RE = re.compile(
+    r"^[ \t]*(?:\*\d+\s+)?(?:OPINION(?:\s+OF\s+THE\s+COURT)?|MAJORITY\s+OPINION|PER\s+CURIAM|Opinion of the Court)\.?[ \t]*$"
+    r"|\b(?:delivered|announced)\s+the\s+(?:opinion|judgment)\s+of\s+the\s+Court\b",
     re.MULTILINE,
 )
 

@@ -154,3 +154,25 @@ def test_judge_call_uses_no_tools(monkeypatch):
     monkeypatch.setattr(judge, "_new_agent", lambda *a, **k: FakeAgent())
     out, usage = judge._call_structured("prompt")
     assert out.verdict == "CANNOT_VERIFY" and calls == [{}, {}] and usage == (0, 0)
+
+
+def test_short_ruling_parts_are_labelled_by_opinion():
+    """A short ruling is shown whole, cut into parts named majority / concurrence / dissent.
+
+    The model must know which words are the holding: what only a concurrence or a dissent
+    said is not. The majority after a leading concurrence is labelled majority.
+    """
+    from brief_auditor.casedb import CaseDB
+    text = ("*218 Justice Roe, concurring in part.\nI would require written notice.\n"
+            "OPINION\nWe hold that oral notice is enough.\n"
+            "JUSTICE ORWIN, dissenting.\nI would hold that notice must be written.\n")
+    db = CaseDB([{"case_id": "c", "case_name": "Harlow v. Benning", "citations": ["412 Dun. Rep. 3d 218"],
+                  "court": "Supreme Court of Dunmore", "date_filed": "2019-03-11",
+                  "text_status": "available", "text": text}])
+    it = find_items(doc_of("Harlow v. Benning, 412 Dun. Rep. 3d 218."), db)[0]
+    parts = judge._passages(it, run_checks(it, db, "2020-01-01"), db)
+    got = {text[a:b].strip().split("\n")[-1]: lbl for lbl, a, b in parts}
+    assert "CONCURRENCE" in got["I would require written notice."]
+    assert "majority" in got["We hold that oral notice is enough."]
+    assert "DISSENT" in got["I would hold that notice must be written."]
+    assert parts[0][1] == 0 and parts[-1][2] == len(text)
