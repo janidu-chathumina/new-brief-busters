@@ -49,6 +49,9 @@ class BriefDoc:
     warnings: list[str] = field(default_factory=list)  # e.g. "OCR failed on page 3" (logs)
     # (start, end) offsets in text of each indented block quote (no quote marks), rule E18.
     block_quotes: list[tuple[int, int]] = field(default_factory=list)
+    # Words in each page's text layer (PDF only), logged so a scan that was not OCR'd
+    # shows up as a page with almost no words.
+    page_words: list[int] = field(default_factory=list)
 
 
 @dataclass

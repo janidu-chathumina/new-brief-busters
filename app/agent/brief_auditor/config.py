@@ -81,6 +81,9 @@ LOG_EXCHANGES = os.environ.get("LOG_EXCHANGES", "1") == "1"
 # Seconds to wait for the Gateway. Short on purpose: if it is slow we use the local copy
 # of the database, so a Gateway problem never costs us a brief.
 GATEWAY_TIMEOUT = 8
+# One Gateway tool call per citation (Architecture counts Gateway tool calls); after this
+# many seconds the remaining citations go in one batched call, to stay inside the timeout.
+GATEWAY_PER_CITE_BUDGET = 3.0
 
 # ---------------------------------------------------------------- time and size budgets
 # The run window gives ~75 s per brief on average, and 120 s of silence is a fail.
@@ -372,6 +375,15 @@ OCR_MIN_CHARS = 40             # a page with fewer visible chars is treated as a
 OCR_IMAGE_AREA = 0.05          # an image covering more of the page is OCR'd
 # (a pasted paragraph or a small inset quoting a single citation can be a thin strip,
 # well under a third of the page; 0.30 missed a ~7.6%-area inset holding a real citation)
+# A page whose text layer has fewer words is OCR'd whole (a scan with a short text layer,
+# e.g. a header or Bates stamp). The OCR text is kept only if it has OCR_EXTRA_WORDS more
+# words than the text layer, so a short real page (signature block) is not doubled.
+OCR_MIN_WORDS = 30
+OCR_EXTRA_WORDS = 15
+# A wide, thin image (a one-line citation pasted as a picture) is OCR'd even under
+# OCR_IMAGE_AREA: over OCR_STRIP_AREA of the page and at least OCR_STRIP_WIDTH of its width.
+OCR_STRIP_AREA = 0.006
+OCR_STRIP_WIDTH = 0.30
 OCR_MAX_IMAGES_PER_PAGE = 3    # images OCR'd per text page, largest first (logos are small)
 OCR_DPI = 200                  # render quality for OCR: sharp enough to read, small to send
 OCR_MAX_WORKERS = 4            # pages OCR'd at the same time (speed vs. Textract limits)

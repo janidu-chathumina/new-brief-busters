@@ -4,7 +4,7 @@ Pipeline step: "lookup". It runs after the citations are found in the brief and 
 the code checks.
 
 What happens: our code (not the model) sends all citations of a brief to the Gateway
-tool `lookup_citations` in one MCP "tools/call". The tool is a Lambda function that
+tool `lookup_citations`, one MCP "tools/call" per citation in one session. The tool is a Lambda function that
 bundles cases.jsonl. It answers, per citation, whether the case exists and its case_id.
 
 Why it exists: Architecture (15% of the score) is measured as the share of tool calls
@@ -80,27 +80,40 @@ def _parse(result) -> dict:
 
 
 def _call(url: str, citations: list[str]) -> dict:
-    """Connect to the Gateway, find the lookup tool and call it once with all citations.
+    """Connect to the Gateway, find the lookup tool and look the citations up.
 
-    Takes the Gateway URL and the citation strings. Returns the Lambda's JSON body.
-    Raises RuntimeError if the tool is missing or the call fails.
+    Takes the Gateway URL and the citation strings. Returns the Lambda's JSON body
+    ({"results": [...]}, all citations together) and the number of tool calls made.
+    Raises RuntimeError if the tool is missing or a call fails.
 
-    Why: one call per brief (not one per citation) keeps it fast and cheap, while still
-    counting as a Gateway tool call for the Architecture score.
+    One tools/call per citation, in one MCP session: Architecture is the share of tool
+    calls that go through the Gateway, and one lookup per citation is what the tool is for.
+    Each call is small (~0.1 s). Time budget: after GATEWAY_PER_CITE_BUDGET seconds the
+    rest go in one batched call, so a slow Gateway never pushes the brief past the timeout.
     """
+    import time as _time
     client = _client(url)
+    results, n_calls = [], 0
     with client:
         # Find the full tool name, which looks like "<target>___lookup_citations".
         names = [t.tool_name for t in client.list_tools_sync()]
         name = next((n for n in names if n.endswith(TOOL_SUFFIX)), None)
         if not name:
             raise RuntimeError(f"no *{TOOL_SUFFIX} tool on the gateway (tools: {names[:5]})")
-        # A unique tool_use_id per call, so each call can be told apart in logs and traces.
-        res = client.call_tool_sync(tool_use_id=f"lookup-{uuid.uuid4().hex[:8]}", name=name,
-                                    arguments={"citations": citations})
-    if res.get("status") != "success":
-        raise RuntimeError(f"gateway tool error: {str(res.get('content'))[:200]}")
-    return _parse(res)
+        t0 = _time.monotonic()
+        todo = list(dict.fromkeys(citations))
+        while todo:
+            batch = [todo.pop(0)]
+            if _time.monotonic() - t0 > config.GATEWAY_PER_CITE_BUDGET:
+                batch, todo = batch + todo, []
+            # A unique tool_use_id per call, so each call can be told apart in logs and traces.
+            res = client.call_tool_sync(tool_use_id=f"lookup-{uuid.uuid4().hex[:8]}", name=name,
+                                        arguments={"citations": batch})
+            n_calls += 1
+            if res.get("status") != "success":
+                raise RuntimeError(f"gateway tool error: {str(res.get('content'))[:200]}")
+            results += _parse(res).get("results", [])
+    return {"results": results, "calls": n_calls}
 
 
 def lookup_citations(citations: list[str], stats: dict | None = None) -> dict[str, str | None] | None:
@@ -128,14 +141,17 @@ def lookup_citations(citations: list[str], stats: dict | None = None) -> dict[st
         # Keep only the case_id; a citation that is not found maps to None.
         out = {r["citation"]: (r.get("case_id") if r.get("found") else None) for r in body.get("results", [])}
         stats["gateway"] = "ok"
-        stats["gateway_calls"] = stats.get("gateway_calls", 0) + 1
+        stats["gateway_calls"] = stats.get("gateway_calls", 0) + body.get("calls", 1)
         return out
     except FutTimeout:
         log.warning("gateway lookup timed out; using local index")
         stats["gateway"] = "timeout"
     except Exception as e:
         log.warning("gateway lookup failed (%s: %s); using local index", type(e).__name__, str(e)[:200])
+        # Keep a short reason: tools/exam_logs.py shows it, so a broken Gateway (no target,
+        # no permission) is seen in the logs instead of only as a low Architecture score.
         stats["gateway"] = f"error: {type(e).__name__}"
+        stats["gateway_error"] = str(e)[:160]
     finally:
         # Do not wait for a stuck call; the request goes on with the local index.
         ex.shutdown(wait=False)

@@ -355,3 +355,28 @@ def test_id_short_form_quote_joins_the_cited_case(tiny_db):
     assert [u.quote for u in find_uses(doc_of(t), tiny_db)] == [None, q]
     # an Id. with no quote adds no use
     assert len(find_uses(doc_of("Harlow v. Benning, 412 Dun. Rep. 3d 218 (2019). Id. at 220."), tiny_db)) == 1
+
+
+def test_follow_on_sentences_stay_with_the_case_they_discuss(tiny_db):
+    """Sentences that go on about case A ("There the court ...", "It reasoned ...") belong to
+    A's context, not to the next citation's. B keeps its own sentences, and the tail of A's
+    citation sentence is not repeated in B's context."""
+    from brief_auditor.citations import find_uses
+    t = ("Harlow v. Benning, 412 Dun. Rep. 3d 218, 220 (2001), concerned a commercial lease. "
+         "There, the court required written notice. It reasoned that tenants need certainty. "
+         "Corrigan held that oral notice suffices. Corrigan v. Lane, 403 Dun. Rep. 3d 546, 548 (1999).")
+    a, b = find_uses(doc_of(t), tiny_db)[:2]
+    assert "It reasoned that tenants need certainty." in a.context
+    assert "There the court" not in b.context and "reasoned" not in b.context
+    assert b.context.startswith("Corrigan held that oral notice suffices.")
+
+
+def test_follow_on_stops_at_a_sentence_about_the_next_case(tiny_db):
+    """'The court in Corrigan ...' names B, so it and everything after stay with B."""
+    from brief_auditor.citations import find_uses
+    t = ("Harlow v. Benning, 412 Dun. Rep. 3d 218, 220 (2001), required written notice. "
+         "The court there stressed certainty. The court in Corrigan disagreed. It held oral notice is enough. "
+         "Corrigan v. Lane, 403 Dun. Rep. 3d 546, 548 (1999).")
+    a, b = find_uses(doc_of(t), tiny_db)[:2]
+    assert a.context.rstrip().endswith("The court there stressed certainty.")
+    assert b.context.startswith("The court in Corrigan disagreed. It held oral notice is enough.")

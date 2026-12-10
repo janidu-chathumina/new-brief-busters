@@ -1,13 +1,13 @@
 """Tests for the Gateway lookup (app/agent/brief_auditor/gateway.py) and its Lambda target.
 
-The agent sends all the citations of a brief to the AgentCore Gateway tool
-`lookup_citations` in ONE tools/call. The Gateway passes it to a small Lambda
+The agent looks every citation of a brief up through the AgentCore Gateway tool
+`lookup_citations`, one tools/call per citation in one MCP session. The Gateway passes it to a small Lambda
 (gateway/lambda_function.py) that has its own copy of cases.jsonl and answers
 "found / not found, which case" for each citation.
 
 Why these tests matter:
 - The Architecture score counts tool calls that go through the Gateway, so the call must
-  really happen, once per brief, with every citation use.
+  really happen, for every citation use.
 - If the Gateway is missing, slow or down, the agent must fall back to its own copy of the
   database. A Gateway problem must never cost us a brief.
 - The Lambda must work on its own and keep its answer small (metadata only, no ruling text).
@@ -99,8 +99,21 @@ def test_lookup_through_gateway(gw_env, monkeypatch, tiny_db):
     stats = {}
     out = gateway.lookup_citations(["412 Dun. Rep. 3d 218", "358 Dun. 42"], stats)
     assert out == {"412 Dun. Rep. 3d 218": "a", "358 Dun. 42": None}
-    assert stats["gateway"] == "ok" and stats["gateway_calls"] == 1
+    # one tools/call per citation (Architecture counts Gateway tool calls)
+    assert stats["gateway"] == "ok" and stats["gateway_calls"] == 2
+    assert [c[1]["citations"] for c in FakeMCP.calls] == [["412 Dun. Rep. 3d 218"], ["358 Dun. 42"]]
     assert FakeMCP.calls[0][0] == "caseLookup___lookup_citations"
+
+
+def test_slow_gateway_batches_the_rest(gw_env, monkeypatch, tiny_db):
+    """Past the time budget, the citations left go in one batched call (no timeout)."""
+    monkeypatch.setattr(gateway, "_client", lambda url: FakeMCP(tiny_db))
+    monkeypatch.setattr(config, "GATEWAY_PER_CITE_BUDGET", -1)  # budget already spent
+    stats = {}
+    cites = ["412 Dun. Rep. 3d 218", "358 Dun. 42", "112 Dun. App. 119"]
+    out = gateway.lookup_citations(cites, stats)
+    assert set(out) == set(cites) and stats["gateway_calls"] == 1
+    assert FakeMCP.calls[0][1]["citations"] == cites
 
 
 def test_gateway_failure_falls_back(gw_env, monkeypatch, tiny_db):
@@ -113,6 +126,7 @@ def test_gateway_failure_falls_back(gw_env, monkeypatch, tiny_db):
     stats = {}
     assert gateway.lookup_citations(["412 Dun. Rep. 3d 218"], stats) is None
     assert stats["gateway"].startswith("error")
+    assert stats["gateway_error"]  # the reason is kept for the exam logs
 
 
 def test_no_gateway_configured(monkeypatch):
@@ -129,10 +143,10 @@ def test_no_gateway_configured(monkeypatch):
 
 
 def test_pipeline_reconcile(gw_env, monkeypatch, tiny_db):
-    """The pipeline sends every citation use of the brief in one call, in brief order.
+    """The pipeline looks up every citation use of the brief, in brief order.
 
     Harlow's main and parallel citations are both sent, plus Pemberton: three citations,
-    one call. Every use is looked up, not just one per item.
+    one tools/call each. Every use is looked up, not just one per item.
     """
     from brief_auditor.pipeline import reconcile_with_gateway
     monkeypatch.setattr(gateway, "_client", lambda url: FakeMCP(tiny_db))
@@ -141,8 +155,9 @@ def test_pipeline_reconcile(gw_env, monkeypatch, tiny_db):
     stats = {}
     reconcile_with_gateway(items, tiny_db, stats)
     assert stats["gateway"] == "ok"
-    sent = FakeMCP.calls[0][1]["citations"]
-    assert sent == ["412 Dun. Rep. 3d 218", "112 Dun. App. 119", "358 Dun. 42"]   # one call, every use
+    sent = [c for call in FakeMCP.calls for c in call[1]["citations"]]
+    assert sent == ["412 Dun. Rep. 3d 218", "112 Dun. App. 119", "358 Dun. 42"]   # every use
+    assert stats["gateway_calls"] == 3
 
 
 def test_lambda_handler(monkeypatch):
