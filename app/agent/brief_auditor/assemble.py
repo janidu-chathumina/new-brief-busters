@@ -81,6 +81,14 @@ def decide(item: CitationItem, f: list[Finding], j: Judgement | None) -> tuple[s
     6. Anything else -> CANNOT_VERIFY.
     """
     c = codes(f)
+    # A case can be cited more than once. When one use quotes the ruling word for word and
+    # another use's quote cannot be found, the findings hold QUOTE_EXACT and QUOTE_NOT_FOUND
+    # at the same time. QUOTE_NOT_FOUND is a hard error, so the weaker use used to veto the
+    # stronger one: "401 Dun. Rep. 3d 540" lost a 0.99 VERIFIED that way. A quote proven
+    # word for word is the better evidence about the same case, so the veto is dropped.
+    # (Only the veto: an altered or key-word-changed quote still flags MISQUOTE below.)
+    if "QUOTE_EXACT" in c and "QUOTE_NOT_FOUND" in c:
+        c = c - {"QUOTE_NOT_FOUND"}
     # These two certainties come from the ITEM too, so a lost finding (a crashed check)
     # cannot change them.
     rec = item.record if item is not None else _NO_ITEM
@@ -259,7 +267,7 @@ def pick_evidence(verdict: str, et: str | None, item: CitationItem, f: list[Find
             if x.code == code and x.span and x.record_id is None:
                 return _sentence(db, rec, x.span)
     # the court's own holding sentence (not in a dissent or a concurrence)
-    for m in re.finditer(r"\b(?:we|We) (?:hold|conclude)\b", text):
+    for m in config.HOLDING_RE.finditer(text):
         if db.opinion_kind(rec, m.start()) == "majority":
             return _sentence(db, rec, (m.start(), m.end()))
     use = item.uses[0]

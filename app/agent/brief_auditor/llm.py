@@ -21,7 +21,19 @@ _tr_key: tuple[str, float] | None = None  # (api key, time.monotonic() when fetc
 
 
 def _bedrock(model_id: str, max_tokens: int, temperature: float):
+    """Bedrock model, sending `temperature` only to models that still accept it.
+
+    Why: Anthropic removed temperature/top_p/top_k from Sonnet 5 and Opus 4.7 onwards;
+    those models answer a request carrying any of them with ValidationException, which
+    is caught per call and silently drops the judgement. Sending temperature=0 to
+    ESCALATE_MODEL_ID=global.anthropic.claude-sonnet-5-5 failed every escalation that
+    way. Strands leaves a field out of inferenceConfig when its value is None, so None
+    is how the parameter is dropped. Those models are steered by prompt instead; our
+    judge prompt already pins the answer to a fixed JSON shape.
+    """
     from strands.models import BedrockModel
+    if not config.model_takes_temperature(model_id):
+        temperature = None
     return BedrockModel(model_id=model_id, temperature=temperature, max_tokens=max_tokens,
                         region_name=config.AWS_REGION)
 

@@ -71,6 +71,25 @@ AWS_REGION = os.environ.get("AWS_REGION", "us-east-1")    # region for Bedrock a
 ESCALATE_MODEL_ID = os.environ.get("ESCALATE_MODEL_ID", "")
 # Same value as VERIFY_MIN_CONF: below it the first answer could not give VERIFIED anyway.
 ESCALATE_BELOW = 0.70          # escalate when the first judgement's confidence is below this
+# Model families that still accept the `temperature` sampling parameter. Anthropic removed
+# temperature/top_p/top_k from Sonnet 5 and Opus 4.7 onwards: those models reject a request
+# carrying any of them with ValidationException. Everything older (Haiku 4.5, Sonnet 4.6,
+# Opus 4.6 and before) still takes it, and temperature=0 is what keeps our judge stable.
+# Matched on the model ID, which holds the family name on every provider
+# ("global.anthropic.claude-sonnet-4-6", "claude-haiku-4-5").
+TEMPERATURE_MODELS = ("haiku-4-5", "haiku-3", "sonnet-4-6", "sonnet-4-5", "sonnet-3",
+                      "opus-4-6", "opus-4-5", "opus-4-1", "opus-4-0")
+
+
+def model_takes_temperature(model_id: str) -> bool:
+    """True when this model still accepts `temperature` (see TEMPERATURE_MODELS).
+
+    Unknown IDs answer False: a newer model is the likely case, and leaving the parameter
+    out always works, while sending it to a model that dropped it fails the whole call.
+    """
+    return any(fam in (model_id or "") for fam in TEMPERATURE_MODELS)
+
+
 # Gateway: "on" uses AGENTCORE_GATEWAY_<NAME>_URL when set; "off" forces the local index.
 # "on" by default because Gateway tool calls are what the Architecture score (15%) counts.
 GATEWAY_MODE = os.environ.get("GATEWAY_MODE", "on")
@@ -322,6 +341,11 @@ LEFT_IN_FORCE_RE = re.compile(
 OVERRULED_EVIDENCE_FROM = os.environ.get("OVERRULED_EVIDENCE_FROM", "overruling")
 WRONG_NAME_EVIDENCE = "caption"   # the caption line of the cited ruling
 # (the caption shows the real case name, so it is the best proof of a WRONG_NAME)
+# A court stating its own holding. The verb may be a few words after "we" ("We therefore
+# hold", "We further conclude"), so up to HOLDING_MAX_GAP words are allowed between them.
+# Used to cut evidence when the brief quoted nothing, so a miss costs the whole item.
+HOLDING_MAX_GAP = 3
+HOLDING_RE = re.compile(rf"\b[Ww]e(?:\s+\w+){{0,{HOLDING_MAX_GAP}}}?\s+(?:hold|conclude)s?\b")
 
 # ---------------------------------------------------------------- citations in the brief
 # Used together with the reporters found in the DB, so a fabricated case in a reporter
@@ -418,6 +442,15 @@ NAME_ABBREVIATIONS = {
     "educ": "education", "sec'y": "secretary", "admin": "administration", "fed": "federal",
     "env't": "environment", "elec": "electric", "transp": "transportation", "med": "medical",
     "ctr": "center", "mut": "mutual", "sav": "savings", "fin": "financial", "indus": "industries",
+    # Short forms too short for checks._same_word, which needs 5+ letters: "bd"/"board"
+    # and "n"/"north" can never pair up there, so only this table can join them.
+    # A brief printing "N. Haven Bd. of Educ. v. Bell" for "North Haven Board of Education
+    # v. Bell" scored 0.50 (NAME_UNSURE) without these, which costs a judge call and sits
+    # one step away from a false WRONG_NAME.
+    # Only short forms with ONE common expansion belong here. "Comm." (Commission or
+    # Committee) and "Lab." (Laboratories or Labor) were tried and removed: mapping them
+    # to one reading made the other a false match, which can hide a planted WRONG_NAME.
+    "bd": "board", "bds": "boards", "n": "north", "s": "south", "e": "east", "w": "west",
 }
 # Words ignored when comparing names: they carry no meaning ("The", "Inc.", "et al.").
 # Rule M3c: words skipped when initials are spelled out ("INS" = Immigration and

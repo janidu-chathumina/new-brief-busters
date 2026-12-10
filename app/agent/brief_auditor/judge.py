@@ -525,7 +525,12 @@ def judge_items(items: list[CitationItem], findings: dict[str, list[Finding]], d
                 out = out2
             except Exception as e:
                 # Escalation is optional: on failure, keep the first answer.
-                log.warning("escalation failed for %s: %s", it.key, type(e).__name__)
+                # The message, not just the class name: every escalation failure looks like
+                # "ValidationException" otherwise, and the message is the part that says
+                # which parameter the stronger model rejected. Cut to 200 chars; Bedrock
+                # error text never contains our prompt or the brief.
+                log.warning("escalation failed for %s (%s): %s: %s", it.key,
+                            config.ESCALATE_MODEL_ID, type(e).__name__, str(e)[:200])
         # An error type only makes sense with FLAGGED; drop it for other verdicts.
         et = out.error_type if out.verdict == "FLAGGED" else None
         return Judgement(out.verdict, et, out.support_quote, float(out.confidence), out.reason)
