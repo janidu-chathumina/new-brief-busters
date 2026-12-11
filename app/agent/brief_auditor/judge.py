@@ -431,7 +431,13 @@ def _new_agent(system_prompt: str, model_id: str | None = None):
     stable, and a small max_tokens keeps output cost low.
     """
     from strands import Agent
-    model = build_model(model_id, config.JUDGE_MAX_TOKENS)
+    # Models without temperature (Sonnet 5.5) think before answering, and the thinking counts
+    # toward max_tokens: at 1200 the forced call on exam brief 31 failed with
+    # MaxTokensReachedException. Only the tokens used are billed.
+    max_tokens = config.JUDGE_MAX_TOKENS
+    if model_id and not config.model_takes_temperature(model_id):
+        max_tokens = max(max_tokens, config.THINKING_MAX_TOKENS)
+    model = build_model(model_id, max_tokens)
     return Agent(model=model, system_prompt=system_prompt, callback_handler=None)
 
 
@@ -750,22 +756,6 @@ def judge_items(items: list[CitationItem], findings: dict[str, list[Finding]], d
                 log.warning("per-use judge failed for %s use %d: %s", it.key, idx, type(e).__name__)
                 result = Judgement("CANNOT_VERIFY", None, None, 0.5, "use not judged")
                 break
-            # An unsure per-use answer goes to the stronger model too, like the item's own call.
-            # Exam brief 31: Haiku abstained on Landry's added "only when" limit (0.65) in every
-            # run; Sonnet flagged it MISREPRESENTED_HOLDING whenever it was asked.
-            if (config.ESCALATE_MODEL_ID
-                    and (float(u.confidence) < config.ESCALATE_BELOW
-                         or (config.ESCALATE_CANNOT_VERIFY and u.verdict == "CANNOT_VERIFY"))
-                    and deadline - time.monotonic() > config.JUDGE_TIMEOUT + 5):
-                try:
-                    esc_prompt = build_prompt(dataclasses.replace(it, uses=[it.uses[idx - 1]]),
-                                              [f for f in item_findings if f.use_index in (None, idx)],
-                                              db, as_of, conclusion=True)
-                    u, use_prompt = request(esc_prompt, config.ESCALATE_MODEL_ID), esc_prompt
-                    with _usage_lock:
-                        stats["escalations"] = stats.get("escalations", 0) + 1
-                except Exception as e:
-                    log.warning("per-use escalation failed for %s use %d: %s", it.key, idx, type(e).__name__)
             use_et = u.error_type if u.verdict == "FLAGGED" else None
             one = Judgement(u.verdict, use_et, u.support_quote, float(u.confidence), u.reason,
                             getattr(u, "overruling_candidate", None) if use_et == "OVERRULED" else None)

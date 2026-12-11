@@ -619,43 +619,6 @@ def test_consistent_check_gives_verified_only_if_no_use_abstained(tiny_db, monke
     assert run("CANNOT_VERIFY") == "CANNOT_VERIFY"
 
 
-def test_an_unsure_per_use_answer_is_escalated(tiny_db, monkeypatch):
-    """Haiku abstains on the claim use; Sonnet is asked that use again and its flag counts
-    (exam brief 31, Landry's added "only when" limit)."""
-    t = ("A landlord's acceptance of rent never waives a breach of the lease in any circumstance. "
-         "Harlow v. Benning, 412 Dun. Rep. 3d 218, 220 (2019). Later the court said: “A contract signed "
-         "under economic duress is voidable, not void.” Harlow, 412 Dun. Rep. 3d at 221.")
-    items = find_items(doc_of(t), tiny_db)
-    findings = {i.key: run_checks(i, tiny_db, "2020-01-01") for i in items}
-    q = "A contract signed under economic duress is voidable"
-    calls = []
-
-    class FakeAgent:
-        def __init__(self, system_prompt, model_id=None):
-            self.system_prompt, self.model_id = system_prompt, model_id
-
-        def __call__(self, prompt):
-            if self.system_prompt is judge.MRH_CHECK_PROMPT:
-                return '{"decision":"CONTRADICTS","support_quote":"%s","confidence":0.9,"reason":"r"}' % q
-            per_use = prompt.count("- printed name:") == 1
-            calls.append((per_use, self.model_id))
-            if not per_use:
-                return '{"verdict":"VERIFIED","error_type":null,"support_quote":"%s","confidence":0.95}' % q
-            if self.model_id == "strong":
-                return '{"verdict":"FLAGGED","error_type":"MISREPRESENTED_HOLDING","support_quote":"%s","confidence":0.8}' % q
-            return '{"verdict":"CANNOT_VERIFY","error_type":null,"support_quote":null,"confidence":0.65}'
-    monkeypatch.setattr(config, "JUDGE_MODE", "real")
-    monkeypatch.setattr(config, "MRH_CHECK", True)
-    monkeypatch.setattr(config, "ESCALATE_MODEL_ID", "strong")
-    monkeypatch.setattr(judge, "_new_agent", lambda system_prompt, model_id=None: FakeAgent(system_prompt, model_id))
-    monkeypatch.setattr(judge, "_usage", lambda _: (10, 5))
-    stats = {}
-    out = judge.judge_items(items, findings, tiny_db, "2020-01-01", time.monotonic() + 60, stats)
-    j = out[items[0].key]
-    assert (j.verdict, j.error_type) == ("FLAGGED", "MISREPRESENTED_HOLDING")
-    assert (True, "strong") in calls and stats["escalations"] == 1
-
-
 def test_forced_decision_takes_the_holding_checks_lean_without_a_call(monkeypatch):
     """A flag the check dropped at CONTRADICTS below FLAG_MIN_CONF comes back when the brief
     is doomed, with no new call (golden brief 11: a fresh forced call said VERIFIED, -1)."""

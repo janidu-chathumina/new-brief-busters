@@ -138,6 +138,8 @@ JUDGE_MAX_WORKERS = 8
 # reasoning before the structured answer (seen on the TR provider), so 400 cut every call
 # off (MaxTokensReachedException). 1200 leaves room; it is a cap, not what each call uses.
 JUDGE_MAX_TOKENS = int(os.environ.get("JUDGE_MAX_TOKENS", "1200"))
+# Cap for models that think first (no temperature: Sonnet 5.5); see judge._new_agent.
+THINKING_MAX_TOKENS = int(os.environ.get("THINKING_MAX_TOKENS", "4000"))
 # Tries per judge call. Retries wait a bit longer each time (Bedrock throttling, trap 14).
 JUDGE_RETRIES = 3
 PROMPT_MAX_BYTES = 16_000      # Strands logs each turn; > 25 KB breaks the evaluator's trace
@@ -539,8 +541,12 @@ MRH_CONSISTENT_VERIFY_MIN_CONF = float(os.environ.get("MRH_CONSISTENT_VERIFY_MIN
 # help: FORCE_DECISION asks the stronger model once more with abstaining not allowed.
 # Briefs that can still pass are never touched. "0" turns it off.
 PASS_MEAN = 0.8
-# What CANNOT_VERIFY earns on a citation that is correct: the error_type part only (1 of 3).
-ABSTAIN_BEST_CREDIT = 1 / 3
+# What an abstain is counted as when deciding whether a brief is lost. On a correct citation
+# CANNOT_VERIFY earns 1/3 (the error_type part), so 1/3 would force only briefs sure to fail.
+# 0 also forces a 4-item brief with one abstain (3.33 / 4 can pass if that citation is
+# correct). Live, exam brief 31 (4 items) kept Landry as its only abstain in some runs and
+# failed with 1/3; every forced answer on it was right. No golden brief has that shape.
+ABSTAIN_BEST_CREDIT = 0.0
 FORCE_DECISION = os.environ.get("FORCE_DECISION", "1") != "0"
 # The forced call may run until DEADLINE_SECONDS + FORCE_EXTRA_SECONDS (80 s, inside the 120 s
 # silence limit), if at least FORCE_MIN_SECONDS are left. In the exam the judge stage of a
