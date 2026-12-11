@@ -571,3 +571,54 @@ def test_a_case_cited_inside_another_cases_citing_parenthetical_is_marked():
     assert not nested_citing(use("204 F.3d 1125", ctx))
     assert not nested_citing(use("515 U.S. 177", "insufficient. See Ryder v. United States, 515 U.S. 177 (1995)."))
     assert not nested_citing(use("1 U.S. 1", "(quoting Smith v. Jones, 1 U.S. 1, 3)"))
+
+
+def _long_db():
+    from brief_auditor.casedb import CaseDB
+    filler = "The parties dispute many facts about the zoning hearing and the notice given. " * 20 + "\n"
+    text = "*700 OPINION\n" + filler * 6 + "We hold that words of a statute keep their ordinary meaning.\n" + filler * 6
+    return CaseDB([{"case_id": "c", "case_name": "Levin v. Parsippany", "citations": ["411 A.2d 704"],
+                    "court": "Supreme Court", "date_filed": "1980-01-01", "text_status": "available", "text": text}]), text
+
+
+def test_outline_is_numbered_capped_and_marks_holdings():
+    db, text = _long_db()
+    outline, spans = judge._outline(db.by_id["c"], db)
+    assert spans[0][0] == 0 and spans[-1][1] == len(text) and len(outline.encode()) <= config.OUTLINE_MAX_BYTES
+    assert outline.startswith("1. [") and "holds: We hold that words of a statute" in outline
+
+
+def test_chosen_sections_come_first_in_the_escalation_prompt(tiny_db):
+    db, text = _long_db()
+    it = find_items(doc_of("Levin v. Parsippany, 411 A.2d 704 (1980), requires actual harm."), db)[0]
+    spans = judge._outline_spans(text)
+    k = next(n for n, (s, e) in enumerate(spans, 1) if s <= text.find("We hold") < e)
+    chosen = judge._chosen_sections(it, db, [k], spans)
+    prompt = judge.build_prompt(it, run_checks(it, db, "2020-01-01"), db, "2020-01-01", chosen=chosen)
+    first = prompt[prompt.index("<ruling "):]
+    assert f"outline section {k}, chosen for this claim" in first.split("</ruling>")[0]
+    assert "We hold that words of a statute" in first.split("</ruling>")[0]
+
+
+def test_failed_outline_pick_still_escalates(tiny_db, monkeypatch):
+    """A failed pick call never blocks the escalation itself."""
+    db, text = _long_db()
+    items = find_items(doc_of("Levin v. Parsippany, 411 A.2d 704 (1980), requires actual harm."), db)
+    findings = {i.key: run_checks(i, db, "2020-01-01") for i in items}
+
+    class FakeAgent:
+        def __call__(self, prompt):
+            return '{"verdict":"CANNOT_VERIFY","error_type":null,"confidence":0.5,"support_quote":null,"reason":"x"}'
+
+    def broken_pick(*a, **k):
+        raise RuntimeError("pick failed")
+
+    monkeypatch.setattr(config, "JUDGE_MODE", "real")
+    monkeypatch.setattr(config, "ESCALATE_MODEL_ID", "stronger-model")
+    monkeypatch.setattr(config, "OUTLINE_ESCALATION", True)
+    monkeypatch.setattr(judge, "_call_outline_pick", broken_pick)
+    monkeypatch.setattr(judge, "_new_agent", lambda *a, **k: FakeAgent())
+    monkeypatch.setattr(judge, "_usage", lambda _: (1, 1))
+    stats = {}
+    judge.judge_items(items, findings, db, "2020-01-01", time.monotonic() + 60, stats)
+    assert stats.get("outline_picks") == 1 and stats.get("escalations") == 1

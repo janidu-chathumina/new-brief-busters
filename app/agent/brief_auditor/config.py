@@ -77,6 +77,17 @@ ESCALATE_BELOW = 0.70          # escalate when the first judgement's confidence 
 # Also escalate every CANNOT_VERIFY, whatever its confidence: an abstain at exactly 0.70 was
 # never asked again (real golden brief 29).
 ESCALATE_CANNOT_VERIFY = os.environ.get("ESCALATE_CANNOT_VERIFY", "1") != "0"
+# Escalation on a long ruling first shows the stronger model a numbered outline of the ruling
+# and lets it pick the sections to read: word-matched passages miss a holding the brief states
+# in other words (real golden brief 28, 347 U.S. 260: 40,000 characters, support not shown).
+OUTLINE_ESCALATION = os.environ.get("OUTLINE_ESCALATION", "1") != "0"
+OUTLINE_MIN_RULING_CHARS = 6_000   # shorter rulings: the usual passages already cover most of it
+OUTLINE_MAX_SECTIONS = 80          # about this many outline lines (line-break cuts add a few); long rulings get longer sections
+OUTLINE_SECTION_CHARS = 1_200      # smallest section
+OUTLINE_LINE_CHARS = 110           # characters of a section's opening shown in its outline line
+OUTLINE_MAX_BYTES = 10_000         # outline size cap (the pick prompt stays under PROMPT_MAX_BYTES)
+OUTLINE_PICKS = 3                  # sections the model may choose
+OUTLINE_PASSAGE_CHARS = 2_400      # a chosen section longer than this is cut to its best window
 # Model families that still accept the `temperature` sampling parameter. Anthropic removed
 # temperature/top_p/top_k from Sonnet 5 and Opus 4.7 onwards: those models reject a request
 # carrying any of them with ValidationException. Everything older (Haiku 4.5, Sonnet 4.6,
