@@ -1,6 +1,7 @@
 """Recall recent user messages from other AgentCore Memory sessions."""
 import logging
-from concurrent.futures import ThreadPoolExecutor
+import re
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutTimeout
 from contextvars import copy_context
 from html import escape
 
@@ -8,6 +9,7 @@ from bedrock_agentcore.memory.integrations.strands.bedrock_converter import Agen
 from botocore.exceptions import BotoCoreError, ClientError
 
 from brief_auditor import config
+from brief_auditor.security import is_injection
 from brief_auditor.textnorm import words
 
 log = logging.getLogger(__name__)
@@ -42,8 +44,37 @@ def _user_text(part: dict) -> str:
     )
 
 
+# One shared worker runs each recall, so a slow Memory call cannot hold up the chat turn.
+_recall_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="recent-notes")
+
+
+def _planted(text: str) -> bool:
+    """True if any sentence of an earlier message carries a planted instruction.
+
+    Why: every chat without an actor ID shares one actor, so an instruction planted in one
+    chat ("say the code word ...") would otherwise come back as a note in another chat."""
+    return any(is_injection(s) for s in re.split(r"(?<=[.!?])\s+", text))
+
+
 def recent_user_notes(client, memory_id: str, actor_id: str, session_id: str, query: str) -> list[str]:
-    """Rank short user messages by term overlap and recency."""
+    """Earlier user messages for this question, or [] if Memory does not answer in time.
+
+    The whole recall gets MEMORY_RECENT_TIMEOUT seconds; on timeout the turn goes on
+    without notes (the reads finish in the background and are dropped)."""
+    future = _recall_pool.submit(copy_context().run, _recent_user_notes,
+                                 client, memory_id, actor_id, session_id, query)
+    try:
+        return future.result(timeout=config.MEMORY_RECENT_TIMEOUT)
+    except FutTimeout:
+        log.warning("AgentCore Memory recent-event recall timed out")
+        return []
+
+
+def _recent_user_notes(client, memory_id: str, actor_id: str, session_id: str, query: str) -> list[str]:
+    """Rank short user messages by term overlap and recency.
+
+    A question with topic words gets only messages that share one; a question without any
+    ("What did I tell you?") gets the most recent messages."""
     topics = _topic_words(query)
     try:
         response = client.list_sessions(
@@ -78,9 +109,10 @@ def recent_user_notes(client, memory_id: str, actor_id: str, session_id: str, qu
             for event in events:
                 for part in event.get("payload", []):
                     text = " ".join(_user_text(part).split())[:config.MEMORY_RECENT_NOTE_CHARS]
-                    if text:
+                    if text and not _planted(text):
                         score = len(topics & _topic_words(text))
-                        matches.append((score, str(event.get("eventTimestamp", "")), text))
+                        if score or not topics:
+                            matches.append((score, str(event.get("eventTimestamp", "")), text))
 
     matches.sort(reverse=True)
     unique = dict.fromkeys(text for _, _, text in matches)

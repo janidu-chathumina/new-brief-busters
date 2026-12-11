@@ -722,3 +722,4 @@ MEMORY_RECENT_SESSIONS = 5
 MEMORY_EVENTS_PER_SESSION = 20
 MEMORY_RECENT_NOTES = 4
 MEMORY_RECENT_NOTE_CHARS = 400
+MEMORY_RECENT_TIMEOUT = 3      # seconds for the whole recent-event recall; on timeout, no notes
