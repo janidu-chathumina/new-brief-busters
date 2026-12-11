@@ -32,7 +32,8 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutTimeout
 
 from . import config
 from . import security
-from .assemble import overruling_candidates, support_page_check
+from .assemble import (CONTRADICTED_BY, HARD_ERRORS, QUOTE_CODES, SUPPORTED_BY, _locate_support,
+                       overruling_candidates, support_page_check)
 from .casedb import CaseDB
 from .checks import code_decides, code_verdict, codes
 from .citations import primary_use
@@ -692,6 +693,27 @@ def _combine_uses(whole: Judgement, one: Judgement, whole_prompt: str, use_promp
                      f"uses disagree: {whole.verdict} / {one.verdict}"), whole_prompt
 
 
+def _code_contradicts(out, findings: list[Finding]) -> bool:
+    """True when code proved the opposite of the model's error type (the rules of assemble.decide)."""
+    if out.verdict != "FLAGGED":
+        return False
+    c = codes(findings)
+    et = out.error_type
+    if et == "MISQUOTE" and not c & QUOTE_CODES:
+        return True
+    return bool(c & CONTRADICTED_BY.get(et, set())) and not c & SUPPORTED_BY.get(et, set())
+
+
+def _code_backs_consistent(item: CitationItem, findings: list[Finding], quote: str, db: CaseDB) -> bool:
+    """Code agrees with a CONSISTENT holding check: no proven error, the name is not in doubt, and
+    the check's support quote is in the court's own opinion."""
+    c = codes(findings)
+    if c & HARD_ERRORS or c & {"CHECK_ERROR", "NAME_UNSURE", "OVERRULE_CANDIDATE", "OVERRULED_IN_PART"}:
+        return False
+    span = _locate_support(db, item.record, quote)
+    return bool(span) and db.opinion_kind(item.record, span[0]) == "majority"
+
+
 def judge_items(items: list[CitationItem], findings: dict[str, list[Finding]], db: CaseDB,
                 as_of: str, deadline: float, stats: dict | None = None) -> dict[str, Judgement | None]:
     """Ask the model to judge every citation that needs it, in parallel.
@@ -753,7 +775,7 @@ def judge_items(items: list[CitationItem], findings: dict[str, list[Finding]], d
             stats["output_tokens"] += to
         return out
 
-    def check_holding_flag(it: CitationItem, prompt: str, flag: Judgement) -> Judgement:
+    def check_holding_flag(it: CitationItem, prompt: str, flag: Judgement, item_findings: list[Finding]) -> Judgement:
         """Keep the flag on CONTRADICTS; a confident CONSISTENT with a quote gives VERIFIED
         (assemble.decide still applies its confidence and code-finding vetoes); otherwise
         CANNOT_VERIFY (a false flag costs 0.5, an abstain nothing). A failed check keeps the
@@ -782,6 +804,13 @@ def judge_items(items: list[CitationItem], findings: dict[str, list[Finding]], d
                     flag.error_type, flag.support_quote or quote, float(flag.confidence)]
         if decision == "CONSISTENT" and quote and conf >= config.MRH_CONSISTENT_VERIFY_MIN_CONF:
             return Judgement("VERIFIED", None, quote, conf, "holding check: CONSISTENT")
+        # A less sure CONSISTENT counts when code backs it: the check's quote is in the court's own
+        # opinion and code found no error (real golden 405 Dun. Rep. 3d 91: CONSISTENT at 0.80).
+        if (decision == "CONSISTENT" and quote and conf >= config.MRH_CONSISTENT_BACKED_MIN_CONF
+                and _code_backs_consistent(it, item_findings, quote, db)):
+            with _usage_lock:
+                stats["mrh_backed_verified"] = stats.get("mrh_backed_verified", 0) + 1
+            return Judgement("VERIFIED", None, quote, conf, "holding check: CONSISTENT, code-backed")
         return Judgement("CANNOT_VERIFY", None, None, min(flag.confidence, 0.5), f"holding check: {decision}")
 
     def run(it: CitationItem):
@@ -796,8 +825,11 @@ def judge_items(items: list[CitationItem], findings: dict[str, list[Finding]], d
         # Escalation: only if a stronger model is set, the answer is unsure
         # (confidence < ESCALATE_BELOW, 0.70, or any CANNOT_VERIFY) and there is time for one
         # more full call (JUDGE_TIMEOUT plus 5 s of margin) before the deadline.
+        # An answer code contradicts (WRONG_NAME after NAME_MATCH) is as unsure as a low score:
+        # assemble.decide would only drop it to CANNOT_VERIFY (real golden 347 U.S. 260).
         unsure = float(out.confidence) < config.ESCALATE_BELOW or (
-            config.ESCALATE_CANNOT_VERIFY and out.verdict == "CANNOT_VERIFY")
+            config.ESCALATE_CANNOT_VERIFY and out.verdict == "CANNOT_VERIFY") or (
+            config.ESCALATE_CONTRADICTED and _code_contradicts(out, item_findings))
         if (config.ESCALATE_MODEL_ID and unsure
                 and deadline - time.monotonic() > config.JUDGE_TIMEOUT + 5):
             try:
@@ -864,7 +896,7 @@ def judge_items(items: list[CitationItem], findings: dict[str, list[Finding]], d
         if (config.MRH_CHECK and et == "MISREPRESENTED_HOLDING"
                 and not {"IN_DISSENT", "IN_CONCURRENCE"} & codes(item_findings)
                 and min(deadline, started + config.JUDGE_TIMEOUT) - time.monotonic() > config.PIN_RECHECK_MIN_SECONDS):
-            result = check_holding_flag(it, check_prompt, result)
+            result = check_holding_flag(it, check_prompt, result, item_findings)
             # The check read only the prompt behind the flag. A CONSISTENT there makes the item
             # VERIFIED only if no other part of it abstained: an unsure use stays unsure.
             if result.verdict == "VERIFIED" and "CANNOT_VERIFY" in parts:
