@@ -23,7 +23,8 @@ from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlsplit
 
 from . import config, security
-from .assemble import abstain, all_cannot_verify, build_response, support_page_check, validate_response
+from .assemble import (abstain, all_cannot_verify, build_response, shared_quote_abstain, support_page_check,
+                       validate_response)
 from .casedb import get_db
 from .checks import codes, run_checks
 from .citations import find_items
@@ -337,6 +338,7 @@ def audit_with_stats(request: dict) -> tuple[dict, dict]:
         # that way. Computed from the response build_response() just returned, before the
         # shape-validation fallback below (which is rare and would otherwise turn unrelated
         # VERIFIED/FLAGGED items into CANNOT_VERIFY too, muddying the breakdown).
+        resp = shared_quote_abstain(resp, items, stats)
         stats["cannot_verify_breakdown"] = _cannot_verify_breakdown(resp, findings, items, cv_diagnostics)
         # Per item, for the exam logs: the final answer and the judge's step-by-step trail
         # (judge._note: models, verdicts, confidences, failures; labels only, no brief text).

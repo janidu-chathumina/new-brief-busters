@@ -537,3 +537,26 @@ def test_model_overruled_on_a_preserved_rule_gives_code_verified(tiny_db):
     assert decide(item, f, j, db=tiny_db)[0] == "VERIFIED"
     f2 = f + [Finding("OVERRULE_CANDIDATE", "decided 2025: We overrule X.")]
     assert decide(item, f2, j, db=tiny_db)[:2] == ("FLAGGED", "OVERRULED")
+
+
+def test_shared_altered_quote_keeps_flag_on_the_source_only(monkeypatch):
+    """One changed quote carried by the case that introduces it and by its source printed right
+    after it (exam brief 28: Miranda quoting Olmstead): the source keeps MISQUOTE, the other
+    becomes CANNOT_VERIFY. A quote of its own keeps the flag; the switch turns it off."""
+    from types import SimpleNamespace as NS
+    from brief_auditor import assemble, config
+    q = "the potent, the omnipotent teacher"
+    a = NS(key="384 U.S. 436", uses=[NS(quote=q, start=100)])
+    b = NS(key="277 U.S. 438", uses=[NS(quote=q + ".", start=900)])
+    c = NS(key="18 Md. 284", uses=[NS(quote="other words", start=1500)])
+    def resp():
+        return {"items": [{"key": k, "verdict": "FLAGGED", "error_type": "MISQUOTE", "evidence": "e" * 30,
+                           "confidence": 0.9} for k in (a.key, b.key, c.key)]}
+    out = {x["key"]: x for x in assemble.shared_quote_abstain(resp(), [a, b, c], {})["items"]}
+    assert (out[a.key]["verdict"], out[a.key]["error_type"]) == ("CANNOT_VERIFY", None)
+    assert "evidence" not in out[a.key]
+    assert out[b.key]["verdict"] == out[c.key]["verdict"] == "FLAGGED"
+    assert not assemble.validate_response({"items": list(out.values())})
+    monkeypatch.setattr(config, "SHARED_QUOTE_ABSTAIN", False)
+    out = {x["key"]: x for x in assemble.shared_quote_abstain(resp(), [a, b, c], {})["items"]}
+    assert out[a.key]["verdict"] == "FLAGGED"

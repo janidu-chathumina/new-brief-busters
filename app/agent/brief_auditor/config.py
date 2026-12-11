@@ -576,6 +576,10 @@ QUOTE_FUZZY_MIN = 0.60         # below this the quote is "not found"
 # ("singlefamily"); the text cannot tell. Then the item is neither VERIFIED nor MISQUOTE but
 # CANNOT_VERIFY (exam brief 16 passes at 0 for it either way). "0" turns it off.
 LINEBREAK_HYPHEN_ABSTAIN = os.environ.get("LINEBREAK_HYPHEN_ABSTAIN", "1") != "0"
+# One altered quote carried by two citations (the case that introduces it and the source printed
+# right after it): keep MISQUOTE on the source, CANNOT_VERIFY on the other (assemble.
+# shared_quote_abstain). Exam brief 28's Miranda / Olmstead. "0" turns it off.
+SHARED_QUOTE_ABSTAIN = os.environ.get("SHARED_QUOTE_ABSTAIN", "1") != "0"
 # Words that flip meaning. If the brief quote adds or drops one, it is a likely MISQUOTE.
 NEGATION_WORDS = {"not", "no", "never", "without", "nor", "neither", "cannot", "unless"}
 # Word pairs where swapping one for the other changes the meaning (e.g. one side says
