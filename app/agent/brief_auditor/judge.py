@@ -300,6 +300,26 @@ def _closest_windows(item: CitationItem, use, rec: dict, text: str, db: CaseDB) 
     return out
 
 
+# "Landry, 204 F.3d 1125 (citing Freytag, 501 U.S. 868)": Freytag is the authority Landry relied
+# on, and the brief's sentence states Landry's holding. Exam brief 31 changed that sentence
+# ("only when ..."): Landry is the misstated citation, and judging Freytag against the changed
+# sentence made it MISREPRESENTED_HOLDING too. Exam brief 32 has the same shape, and there the
+# nested case was right as VERIFIED while the outer citations carried the error.
+_NESTED_BEFORE_RE = re.compile(r"\((?:citing|cited in|relying on)\s[^()]{0,200}$")
+NESTED_NOTE = ("this case is cited only inside another case's \"(citing ...)\" parenthetical: the brief "
+               "states the outer case's holding, and this case is the authority the outer case relied "
+               "on. Judge whether this ruling supports the general rule the outer case drew from it. A "
+               "limit, condition or detail the brief adds to the outer case's holding is the outer "
+               "citation's error, not this one's.")
+
+
+def nested_citing(use) -> bool:
+    """True when this use sits inside another citation's "(citing ...)" parenthetical."""
+    ctx = use.context or ""
+    at = ctx.rfind(use.key)
+    return at >= 0 and bool(_NESTED_BEFORE_RE.search(ctx[:at]))
+
+
 def build_prompt(item: CitationItem, findings: list[Finding], db: CaseDB, as_of: str,
                  *, pin_only: bool = False, conclusion: bool = False) -> str:
     """Build the user prompt for one citation.
@@ -345,6 +365,8 @@ def build_prompt(item: CitationItem, findings: list[Finding], db: CaseDB, as_of:
         else:
             lines.append("  quote: (none attributed to this case at this use)")
         lines.append(f"  context: ...{safe(u.context)[-700:]}...")
+        if nested_citing(u):
+            lines.append("  note: " + NESTED_NOTE)
     lines += ["</brief_excerpt>", "", "CODE FINDINGS:"]
     for f in findings:
         d = f" ({f.detail[:config.OVERRULE_DETAIL_MAX]})" if f.detail else ""
@@ -376,6 +398,9 @@ def build_prompt(item: CitationItem, findings: list[Finding], db: CaseDB, as_of:
 # ------------------------------------------------------------------ model calls
 # Judge calls run in parallel threads; this lock keeps the shared token counters correct.
 _usage_lock = threading.Lock()
+
+
+_ERROR_TYPES = frozenset({"WRONG_NAME", "WRONG_PAGE", "MISQUOTE", "MISREPRESENTED_HOLDING", "OVERRULED"})
 
 
 def _judgement_model():
@@ -432,10 +457,16 @@ def parse_judgement(text: str):
         raise ValueError("no JSON object in the judge reply")
     # Decode one complete object. Trailing markdown or prose can contain braces.
     data, _ = json.JSONDecoder().raw_decode(text, start)
-    verdict = str(data.get("verdict", "")).strip().upper()
-    data["verdict"] = verdict
+    verdict = re.sub(r"[\s-]+", "_", str(data.get("verdict", "")).strip().upper())
     error_type = re.sub(r"[\s-]+", "_", str(data.get("error_type", "")).strip().upper())
-    data["error_type"] = error_type if verdict == "FLAGGED" else None
+    if error_type in {"", "NONE", "NULL"}:
+        error_type = ""
+    # A model sometimes names the error as the verdict ({"verdict":"OVERRULED"}). That says
+    # FLAGGED with that error type and nothing else; a conflicting error_type stays invalid.
+    if verdict in _ERROR_TYPES and error_type in {"", verdict}:
+        verdict, error_type = "FLAGGED", verdict
+    data["verdict"] = verdict
+    data["error_type"] = error_type if verdict == "FLAGGED" else None  # FLAGGED needs a type
     for field, default in (("support_quote", None), ("reason", "")):
         value = data.get(field)
         data[field] = value.strip() if isinstance(value, str) and value.strip().lower() not in {
@@ -485,8 +516,9 @@ def _call_structured(prompt: str, model_id: str | None = None):
                 fields = tuple((row["loc"][0], row["type"]) for row in
                                error.errors(include_input=False, include_context=False, include_url=False)
                                if row["loc"] and row["loc"][0] in _judgement_model().model_fields)
-            log.warning("judge reply rejected attempt=%d error=%s fields=%s",
-                        attempt + 1, type(error).__name__, fields)
+            bad = re.search(r'"verdict"\s*:\s*"([A-Za-z_ -]{1,30})"', reply)
+            log.warning("judge reply rejected attempt=%d error=%s fields=%s verdict=%s",
+                        attempt + 1, type(error).__name__, fields, bad[1] if bad else None)
             if attempt:
                 raise JudgeReplyError(_usage(agent)) from None
             prompt = "Reply again with ONLY one complete JSON object using the specified verdict values and field types."
@@ -758,6 +790,60 @@ def judge_items(items: list[CitationItem], findings: dict[str, list[Finding]], d
             log.warning("judge failed for %s: %s", key, type(e).__name__)
             result[key] = None
     # Do not wait for slow calls; cancel the ones that have not started.
+    ex.shutdown(wait=False, cancel_futures=True)
+    return result
+
+
+FORCE_NOTE = """
+
+DECISION REQUIRED: the brief cannot pass with an abstain here, so CANNOT_VERIFY is not an option for this citation. The full ruling is in the database. Answer VERIFIED only if the ruling supports every use's quotation and stated holding. Otherwise answer FLAGGED with the error type that fits best: a holding the ruling does not state, adds a limit or condition the court never stated, or a question the court left open is MISREPRESENTED_HOLDING."""
+
+
+def force_decisions(items: list[CitationItem], findings: dict[str, list[Finding]], db: CaseDB,
+                    as_of: str, deadline: float, stats: dict) -> dict[str, Judgement]:
+    """Ask once more, abstaining not allowed, for citations whose abstain sinks the brief.
+
+    Called by the pipeline only for a brief that fails as it stands (config.PASS_MEAN), so a
+    wrong guess costs nothing the brief still had. Uses the stronger model and the court's
+    conclusion, like escalation. A reply that still abstains, or a failed call, is dropped.
+    The confidence is raised to VERIFY_MIN_CONF: the thresholds exist to make abstaining
+    the safe choice, and here abstaining already loses the brief. Code vetoes and the
+    evidence gate in assemble.decide still apply.
+    """
+    if config.JUDGE_MODE == "mock" or not items:
+        return {}
+    model_id = config.ESCALATE_MODEL_ID or None
+
+    def one(it: CitationItem) -> Judgement | None:
+        prompt = build_prompt(it, findings.get(it.key, []), db, as_of, conclusion=True) + FORCE_NOTE
+        with _usage_lock:
+            stats["llm_calls"] = stats.get("llm_calls", 0) + 1
+            stats["forced_decisions"] = stats.get("forced_decisions", 0) + 1
+        try:
+            out, (ti, to) = _call_with_retry(prompt, model_id) if model_id else _call_with_retry(prompt)
+        except Exception as e:
+            log.warning("forced decision failed for %s: %s", it.key, type(e).__name__)
+            return None
+        with _usage_lock:
+            stats["input_tokens"] = stats.get("input_tokens", 0) + ti
+            stats["output_tokens"] = stats.get("output_tokens", 0) + to
+        if out.verdict not in {"VERIFIED", "FLAGGED"}:
+            return None
+        et = out.error_type if out.verdict == "FLAGGED" else None
+        return Judgement(out.verdict, et, out.support_quote,
+                         max(float(out.confidence), config.VERIFY_MIN_CONF), out.reason,
+                         getattr(out, "overruling_candidate", None) if et == "OVERRULED" else None)
+
+    result: dict[str, Judgement] = {}
+    ex = ThreadPoolExecutor(max_workers=config.JUDGE_MAX_WORKERS)
+    futs = {it.key: ex.submit(one, it) for it in items}
+    for key, f in futs.items():
+        try:
+            j = f.result(timeout=max(0.0, min(config.JUDGE_TIMEOUT, deadline - time.monotonic())))
+        except Exception:
+            j = None
+        if j is not None:
+            result[key] = j
     ex.shutdown(wait=False, cancel_futures=True)
     return result
 
