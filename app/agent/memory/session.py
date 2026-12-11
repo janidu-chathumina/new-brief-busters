@@ -6,9 +6,12 @@ from bedrock_agentcore.memory.integrations.strands.session_manager import AgentC
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 from strands import Agent
+from strands.hooks import MessageAddedEvent
 from strands.types.exceptions import SessionException
 
 from brief_auditor import config
+
+from .recent_events import recent_user_notes
 
 
 class _ChatMemorySessionManager(AgentCoreMemorySessionManager):
@@ -18,6 +21,25 @@ class _ChatMemorySessionManager(AgentCoreMemorySessionManager):
             super().sync_agent(agent, **kwargs)
         except (BotoCoreError, ClientError) as error:
             raise SessionException("AgentCore Memory could not save the session state") from error
+
+    def retrieve_customer_context(self, event: MessageAddedEvent) -> None:
+        """Let SDK retrieval run first, then check recent events if it found no notes."""
+        content = event.message.get("content", [])
+        original_length = len(content)
+        super().retrieve_customer_context(event)
+        if not config.MEMORY_RECENT_EVENTS_FALLBACK or len(content) != original_length:
+            return
+        if event.message.get("role") != "user" or not content or not (query := content[0].get("text")):
+            return
+
+        notes = recent_user_notes(
+            self.memory_client.gmdp_client, self.config.memory_id,
+            self.config.actor_id, self.config.session_id, query,
+        )
+        if notes:
+            tag = self.config.context_tag
+            context = "\n".join(f"User said: {note}" for note in notes)
+            content.insert(0, {"text": f"<{tag}>{context}</{tag}>"})
 
 
 def get_actor_id(payload: dict) -> str:

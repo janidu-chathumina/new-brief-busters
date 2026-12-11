@@ -62,6 +62,12 @@ and writes AgentCore Memory (judged exam, two-session case = the Memory half of 
   `AgentCoreMemorySessionManager` to persist and restore its session and retrieve
   facts from `/users/{actorId}/facts`. For local runs, set `MEMORY_ID` in your ignored
   project-root `.env` or export it in your shell.
+- The deployed runtime sets `MEMORY_RECENT_EVENTS_FALLBACK=1`. If semantic retrieval
+  returns no notes, chat ranks user messages from the same actor's previous sessions
+  by overlap with the question and then recency. The fallback uses `ListSessions`
+  and `ListEvents` on the same Memory resource.
+  Set the flag to `0` to disable it. For a local run, add
+  `MEMORY_RECENT_EVENTS_FALLBACK=1` to `.env` or export it in your shell to opt in.
 - Turn on Memory log delivery and tracing (Participant technical guide 3.5), or the
   Memory calls leave no evidence.
 - Two-session test (two different session IDs, only a prompt):
@@ -70,13 +76,14 @@ and writes AgentCore Memory (judged exam, two-session case = the Memory half of 
 agentcore invoke --runtime agent --session-id memtest-one-0000000000000000000000001 --payload '{"prompt": "Please remember: our filing deadline is 14 March."}'
 ```
 
-  AgentCore extracts facts asynchronously. Once extraction completes, invoke the new session.
+  Invoke a new session. With the fallback enabled, you can try this before semantic extraction completes.
 
 ```bash
 agentcore invoke --runtime agent --session-id memtest-two-0000000000000000000000002 --payload '{"prompt": "When is our filing deadline?"}'
 ```
 
-  The second answer must say 14 March, and its spans must show `RetrieveMemoryRecords`.
+  The second answer must say 14 March. Look for `RetrieveMemoryRecords` and, if it
+  returns no notes with the fallback enabled, `ListSessions` and `ListEvents`.
   The scripted request (`--payload '<request object>'`) must still return one
   JSON object.
 

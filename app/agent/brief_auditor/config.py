@@ -684,3 +684,9 @@ MEMORY_RECORDS_TOP_K = 5       # semantic records requested from the actor's fac
 MEMORY_CONNECT_TIMEOUT = 2     # seconds per SDK connection attempt
 MEMORY_READ_TIMEOUT = 3        # seconds per SDK response read
 MEMORY_MAX_ATTEMPTS = 2        # initial request and at most one standard SDK retry
+MEMORY_RECENT_EVENTS_FALLBACK = os.environ.get("MEMORY_RECENT_EVENTS_FALLBACK", "0") == "1"
+MEMORY_SESSION_LIST_LIMIT = 50
+MEMORY_RECENT_SESSIONS = 5
+MEMORY_EVENTS_PER_SESSION = 20
+MEMORY_RECENT_NOTES = 4
+MEMORY_RECENT_NOTE_CHARS = 400

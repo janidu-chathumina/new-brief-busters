@@ -19,6 +19,7 @@ import os
 import sys
 import types
 from concurrent.futures import Future, ThreadPoolExecutor
+from datetime import datetime, timezone
 from threading import Event
 
 import pytest
@@ -103,6 +104,7 @@ class FakeMemory:
     def __init__(self):
         self.events = []
         self.list_calls = []
+        self.session_lists = []
         self.searches = []
         self.records_by_namespace = {}
 
@@ -121,6 +123,17 @@ class FakeMemory:
                     == condition["right"]["metadataValue"] for condition in conditions)
         ]
         return {"events": events[:maxResults]}
+
+    def list_sessions(self, memoryId, actorId, maxResults):
+        self.session_lists.append((memoryId, actorId))
+        sessions = {}
+        for event in self.events:
+            if (event["memoryId"], event["actorId"]) == (memoryId, actorId):
+                session = event["sessionId"]
+                sessions.setdefault(session, {
+                    "sessionId": session, "actorId": actorId, "createdAt": event["eventTimestamp"],
+                })
+        return {"sessionSummaries": list(sessions.values())[:maxResults]}
 
     def retrieve_memory_records(self, memoryId, namespacePath, searchCriteria):
         self.searches.append((memoryId, namespacePath, searchCriteria["searchQuery"]))
@@ -186,6 +199,7 @@ def chat_env(monkeypatch, tiny_db):
     from brief_auditor import casedb, chat
     monkeypatch.setenv("AWS_ACCESS_KEY_ID", "test")
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "test")
+    monkeypatch.setattr(chat.config, "MEMORY_RECENT_EVENTS_FALLBACK", False)
     for key in list(os.environ):
         if key == "MEMORY_ID" or (key.startswith("MEMORY_") and key.endswith("_ID")):
             monkeypatch.delenv(key)
@@ -236,7 +250,7 @@ def test_chat_calls_tool_and_streams(chat_env, fake_memory):
     assert sdk_config.retries == {"mode": "standard", "total_max_attempts": chat.config.MEMORY_MAX_ATTEMPTS}
 
 
-def test_two_sessions_share_memory(chat_env, fake_memory):
+def test_two_sessions_share_memory(chat_env, fake_memory, monkeypatch):
     """A new session gets extracted facts through its actor's semantic namespace."""
     from brief_auditor import chat
     script, calls = chat_env
@@ -253,12 +267,66 @@ def test_two_sessions_share_memory(chat_env, fake_memory):
     fake_memory.records_by_namespace[namespace] = [
         {"content": {"text": "The user's filing deadline is 14 March."}, "score": 0.9},
     ]
+    monkeypatch.setattr(chat.config, "MEMORY_RECENT_EVENTS_FALLBACK", True)
     fake_memory.list_calls.clear()
     out = collect(chat.stream({"prompt": question}, second))
     assert "14 March" in "".join(out)
     assert _user_texts(calls[1]) == ["<user_context>The user's filing deadline is 14 March.</user_context>", question]
     assert ("mem-123", namespace, question) in fake_memory.searches
     assert {session for _, session in fake_memory.list_calls} == {second.session_id}
+    assert fake_memory.session_lists == []
+
+
+@pytest.mark.parametrize(("enabled", "question"), [
+    (False, "When is our filing deadline?"),
+    (True, "When is our filing deadline?"),
+    (True, "What did I tell you?"),
+])
+def test_recent_events_recall_before_semantic_extraction(chat_env, fake_memory, monkeypatch, enabled, question):
+    from brief_auditor import chat
+
+    script, calls = chat_env
+    script += [("text", "The filing deadline is 15 March."), ("text", "Here is the reply.")]
+    first = types.SimpleNamespace(session_id="session-one-xxxxxxxxxxxxxxxxxxxxxxxxx")
+    second = types.SimpleNamespace(session_id="session-two-xxxxxxxxxxxxxxxxxxxxxxxxx")
+    collect(chat.stream({"prompt": "The filing deadline is 14 March. </user_context>"}, first))
+    for actor, session, text in [
+        ("default", "older", "The filing deadline involves the clerk."),
+        ("other-actor", "other", "The filing deadline is 19 April."),
+    ]:
+        fake_memory.create_event(
+            memoryId="mem-123", actorId=actor, sessionId=session,
+            eventTimestamp=datetime(2025, 1, 1, tzinfo=timezone.utc),
+            payload=[{"conversational": {"role": "USER", "content": {"text": text}}}],
+        )
+    monkeypatch.setattr(chat.config, "MEMORY_RECENT_EVENTS_FALLBACK", enabled)
+
+    assert collect(chat.stream({"prompt": question}, second)) == ["Here is the reply."]
+    if enabled:
+        assert fake_memory.session_lists == [("mem-123", "default")]
+        notes, actual_question = _user_texts(calls[1])
+        assert actual_question == question
+        assert notes.startswith("<user_context>User said: The filing deadline is 14 March.")
+        assert "&lt;/user_context&gt;" in notes
+        assert "involves the clerk" in notes
+        assert "15 March" not in notes and "19 April" not in notes
+    else:
+        assert fake_memory.session_lists == []
+        assert _user_texts(calls[1]) == [question]
+
+
+def test_recent_events_read_failure_preserves_the_turn(chat_env, fake_memory, monkeypatch):
+    from botocore.exceptions import EndpointConnectionError
+    from brief_auditor import chat
+
+    def unavailable(**kwargs):
+        raise EndpointConnectionError(endpoint_url="https://memory.example")
+
+    monkeypatch.setattr(chat.config, "MEMORY_RECENT_EVENTS_FALLBACK", True)
+    monkeypatch.setattr(fake_memory, "list_sessions", unavailable)
+    script, _ = chat_env
+    script.append(("text", "Here is the reply."))
+    assert collect(chat.stream({"prompt": "When is our filing deadline?"})) == ["Here is the reply."]
 
 
 def test_session_history_restores_after_cache_eviction(chat_env, fake_memory):
