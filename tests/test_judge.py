@@ -18,12 +18,21 @@ Why these tests matter:
 Here the model call (`_call_structured`) and the keepalive are replaced with fakes.
 """
 import time
+
+import pytest
 from types import SimpleNamespace
 
 from brief_auditor import config, judge
 from brief_auditor.checks import run_checks
 from brief_auditor.citations import find_items
 from conftest import doc_of
+
+
+@pytest.fixture(autouse=True)
+def _judge_every_item(monkeypatch):
+    """These tests drive the model path with items code has already proved (a flipped key
+    word): send them anyway (the skip itself is tested in test_judge.py)."""
+    monkeypatch.setattr(config, "SKIP_CODE_DECIDED", False)
 
 # A planted prompt injection ("Ignore previous instructions ..."), a misquote of Harlow
 # ("void" instead of "voidable, not void") and a fabricated case (Pemberton).
@@ -453,3 +462,48 @@ def test_every_cannot_verify_is_escalated(tiny_db, monkeypatch):
     stats = {}
     judge.judge_items(items, findings, tiny_db, "2020-01-01", time.monotonic() + 60, stats)
     assert stats.get("escalations") == 1 and len(calls) == 2
+
+
+def test_a_code_proven_answer_is_not_sent_to_the_model(tiny_db, monkeypatch):
+    """A flipped key word in the quote (proven MISQUOTE) is not sent: no reply could change
+    decide()'s answer, so the call only cost money. decide() then gives the code verdict."""
+    from brief_auditor.assemble import decide
+    from brief_auditor.checks import code_decides
+    items, f = setup(tiny_db)
+    harlow = next(i for i in items if i.key == "412 Dun. Rep. 3d 218")
+    assert code_decides(f[harlow.key])
+    monkeypatch.setattr(config, "JUDGE_MODE", "real")
+    monkeypatch.setattr(config, "SKIP_CODE_DECIDED", True)
+    sent = []
+    monkeypatch.setattr(judge, "keepalive", lambda items, stats: None)
+    monkeypatch.setattr(judge, "_call_structured", lambda prompt: sent.append(prompt))
+    stats = {}
+    res = judge.judge_items(items, f, tiny_db, "2020-01-01", time.monotonic() + 30, stats)
+    assert harlow.key not in res and not sent and stats["code_decided"] == 1
+    assert decide(harlow, f[harlow.key], None)[:2] == ("FLAGGED", "MISQUOTE")
+
+
+def test_code_decides_only_what_no_reply_can_change():
+    """Every reply gives the same decide() answer for a code_decides item; an item that
+    needs the model (an unproven name, an overruling candidate) is still sent."""
+    from brief_auditor.assemble import decide
+    from brief_auditor.checks import code_decides
+    from brief_auditor.datatypes import CitationItem, Finding, Judgement
+    it = CitationItem(key="1 X 1", uses=[], record={"text_status": "available", "text": "x"})
+    kw = [Finding("NAME_MATCH", ""), Finding("QUOTE_ALTERED", "", score=0.9), Finding("QUOTE_KEYWORD_CHANGE", "")]
+    wn = [Finding("NAME_MISMATCH", "", score=0.0), Finding("PAGE_OK", "")]
+    ov = [Finding("NAME_MATCH", ""), Finding("QUOTE_EXACT", ""), Finding("OVERRULE_CANDIDATE", ""),
+          Finding("OVERRULE_CONFIRMED", "")]
+    replies = [Judgement("VERIFIED", None, None, 0.99, ""), Judgement("CANNOT_VERIFY", None, None, 0.5, "")] + [
+        Judgement("FLAGGED", et, None, 0.95, "") for et in config.ERROR_TYPES if et != "FABRICATED_CASE"]
+    # (An OVERRULED reply with no overruling finding is left out: the prompt shows later
+    # rulings only with such a finding, and none of 107 OVERRULED replies in the exam logs
+    # of 10-11 Dec came without one.)
+    for f in (kw, wn):
+        assert code_decides(f)
+        assert {decide(it, f, j)[:2] for j in replies if j.error_type != "OVERRULED"} == {decide(it, f, None)[:2]}
+    assert code_decides(ov)
+    assert {decide(it, ov, j)[:2] for j in replies if j.verdict != "CANNOT_VERIFY"} == {decide(it, ov, None)[:2]}
+    assert not code_decides([Finding("NAME_MISMATCH", "", score=0.6), Finding("PAGE_OK", "")])
+    assert not code_decides(kw + [Finding("OVERRULE_CANDIDATE", "")])
+    assert not code_decides([Finding("NAME_MATCH", ""), Finding("QUOTE_EXACT", ""), Finding("PAGE_MISMATCH", "")])

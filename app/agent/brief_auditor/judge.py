@@ -34,7 +34,7 @@ from . import config
 from . import security
 from .assemble import overruling_candidates, support_page_check
 from .casedb import CaseDB
-from .checks import code_verdict, codes
+from .checks import code_decides, code_verdict, codes
 from .citations import primary_use
 from .datatypes import CitationItem, Finding, Judgement
 from .llm import build_model
@@ -594,6 +594,12 @@ def judge_items(items: list[CitationItem], findings: dict[str, list[Finding]], d
     # An exact quote match is NOT skipped: the model still checks that the ruling supports
     # the claim (MISREPRESENTED_HOLDING), which code cannot prove.
     todo = [it for it in items if not ({"NOT_FOUND", "UNAVAILABLE"} & codes(findings.get(it.key, [])))]
+    # Code-proven answers no reply can change (checks.code_decides): not sent, so no
+    # judgement; assemble.decide uses the code verdict for them.
+    skipped = [it for it in todo if config.SKIP_CODE_DECIDED and code_decides(findings.get(it.key, []))]
+    if skipped:
+        stats["code_decided"] = len(skipped)
+        todo = [it for it in todo if it.key not in {x.key for x in skipped}]
     result: dict[str, Judgement | None] = {}
 
     # Mock mode: build the judgement from code findings only (offline tests, zero cost).

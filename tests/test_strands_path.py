@@ -27,6 +27,13 @@ from brief_auditor.citations import find_items  # noqa: E402
 from conftest import doc_of  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def _judge_every_item(monkeypatch):
+    """These tests drive the model path with items code has already proved (a flipped key
+    word): send them anyway (the skip itself is tested in test_judge.py)."""
+    monkeypatch.setattr(config, "SKIP_CODE_DECIDED", False)
+
+
 def fake_client(args, calls):
     """Build a fake Bedrock client whose converse_stream returns one plain-text JSON answer.
 

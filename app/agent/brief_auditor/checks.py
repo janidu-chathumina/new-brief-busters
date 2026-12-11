@@ -829,6 +829,39 @@ def proven_misquote(findings: list[Finding]) -> bool:
             and any(f.code == "QUOTE_ALTERED" and (f.score or 0) >= 0.8 for f in findings))
 
 
+# Overruling findings the judge may turn into OVERRULED by itself (not code-confirmed).
+_JUDGE_OVERRULE = {"OVERRULE_CANDIDATE", "OVERRULE_HINT", "OVERRULED_OTHER_GROUNDS", "OVERRULED_IN_PART",
+                   "OVERRULE_PRESERVED"}
+
+
+def code_decides(findings: list[Finding]) -> bool:
+    """True when code has proved the answer and no judge reply can change it, so the
+    citation is not sent to the model (assemble.decide then uses code_verdict).
+
+    - proven_wrong_name: decide() gives WRONG_NAME for any reply (only FABRICATED_CASE ranks
+      higher, and only code may say that);
+    - proven_misquote with a matching name and no overruling finding: decide() gives
+      MISQUOTE for any reply (a judge WRONG_NAME is contradicted by NAME_MATCH, OVERRULED
+      needs an overruling finding, and every other type ranks lower);
+    - OVERRULE_CONFIRMED (the whole case overruled) with a matching name: OVERRULED for a
+      VERIFIED or FLAGGED reply; only a CANNOT_VERIFY reply would have lost it.
+    Why: in the exam logs of 10-11 Dec the final answer equalled the code answer for 359
+    of 365 judged items where code flagged; these calls only cost money and time (Cost is
+    33% of the score). The other 6 were not proven cases like these.
+    """
+    c = codes(findings)
+    if c & {"NOT_FOUND", "UNAVAILABLE", "CHECK_ERROR"}:
+        return False
+    misquote = proven_misquote(findings)
+    if proven_wrong_name(findings) and not misquote:
+        return True
+    if "NAME_MATCH" not in c or c & {"NAME_MISMATCH", "NAME_UNSURE"}:
+        return False
+    if misquote:
+        return not c & (_JUDGE_OVERRULE | {"OVERRULE_CONFIRMED"})
+    return "OVERRULE_CONFIRMED" in c
+
+
 def code_verdict(findings: list[Finding]) -> tuple[str, str | None, float]:
     """Decide (verdict, error_type, confidence) from code findings alone.
 

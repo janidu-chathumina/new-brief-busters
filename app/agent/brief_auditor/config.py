@@ -69,6 +69,9 @@ AWS_REGION = os.environ.get("AWS_REGION", "us-east-1")    # region for Bedrock a
 # Optional second opinion from a stronger model when the first judge is unsure (empty = off).
 # Off by default: it costs more. Turn on only if the practice score shows it helps.
 ESCALATE_MODEL_ID = os.environ.get("ESCALATE_MODEL_ID", "")
+# Do not send a citation to the model when code has proved an answer no reply can change
+# (checks.code_decides). "0" turns it off.
+SKIP_CODE_DECIDED = os.environ.get("SKIP_CODE_DECIDED", "1") != "0"
 # Same value as VERIFY_MIN_CONF: below it the first answer could not give VERIFIED anyway.
 ESCALATE_BELOW = 0.70          # escalate when the first judgement's confidence is below this
 # Also escalate every CANNOT_VERIFY, whatever its confidence: an abstain at exactly 0.70 was
