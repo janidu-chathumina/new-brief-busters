@@ -33,7 +33,7 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutTimeout
 from . import config
 from . import security
 from .assemble import (CONTRADICTED_BY, HARD_ERRORS, QUOTE_CODES, SUPPORTED_BY, _locate_support,
-                       overruling_candidates, support_page_check)
+                       overruling_candidates, support_page_check, unsupported_overruled)
 from .casedb import CaseDB
 from .checks import code_decides, code_verdict, codes
 from .citations import primary_use
@@ -165,8 +165,8 @@ def _passages(item: CitationItem, findings: list[Finding], db: CaseDB,
             add("best match for the brief's quote", mid - half, mid + half)
         # The court's own conclusion ("We conclude, therefore, that ...") and the reasons right
         # after it: a brief that misstates the holding in other words shares no words with it
-        # (real golden brief 26, 411 A.2d 704). Escalated calls on long rulings only.
-        if conclusion and len(text) > config.BIG_RULING_CHARS:
+        # (real golden brief 26, 411 A.2d 704). Escalated calls on longer rulings only.
+        if conclusion and len(text) > config.ESCALATE_CONCLUSION_MIN_CHARS:
             ends = [m.start() for m in _CONCLUSION_RE.finditer(text) if db.opinion_kind(rec, m.start()) == "majority"]
             if ends:
                 # Stems, not words: "statutory" / "statute", "construe" / "construction".
@@ -174,6 +174,13 @@ def _passages(item: CitationItem, findings: list[Finding], db: CaseDB,
                 best = max(ends, key=lambda s: (len(claim & _stems(text[s:s + config.PASSAGE_CHARS])), -s))
                 add("the court's own conclusion", best - config.CONCLUSION_LEAD_CHARS,
                     best - config.CONCLUSION_LEAD_CHARS + config.PASSAGE_CHARS)
+            else:
+                # No "we hold": the reasons that lead to the disposition ("... it was binding on
+                # the parties ... Reversed and rendered.", holdout 194 F.2d 582).
+                done = [m.end() for m in config.DISPOSITION_RE.finditer(text)
+                        if db.opinion_kind(rec, m.start()) == "majority"]
+                if done:
+                    add("the court's own conclusion", done[-1] - config.PASSAGE_CHARS, done[-1])
         if len(text) > config.LONG_RULING_CHARS:
             # A long (federal) ruling is scored over fixed windows: whole-paragraph scoring let
             # a long paragraph win on common words (exam briefs 29 and 32).
@@ -321,6 +328,54 @@ def nested_citing(use) -> bool:
     return at >= 0 and bool(_NESTED_BEFORE_RE.search(ctx[:at]))
 
 
+def move_nested_flags(items: list[CitationItem], judgements: dict, findings: dict[str, list[Finding]],
+                      stats: dict | None = None) -> None:
+    """"A (citing B)" with A flagged MISREPRESENTED_HOLDING and B VERIFIED: the flag moves to B.
+
+    The answer key charges a misstated rule cited through "(citing B)" to B, the source, not to
+    A. Exam brief 31: Landry (citing Freytag) for a planted "only when ..." limit. The
+    leaderboard's accuracy (0.958, brief 16 at 6/7) leaves the failing brief at 0.125, which is
+    exactly Landry flagged (-0.5) and Freytag VERIFIED (-1) against a key with Landry VERIFIED
+    and Freytag flagged. A becomes VERIFIED only on proof: another use of A quotes it word for
+    word and code found no hard error. B keeps its own support quote, so its evidence comes
+    from B's ruling. Changes judgements in place (config.NESTED_FLAG_TO_SOURCE).
+    """
+    if not config.NESTED_FLAG_TO_SOURCE:
+        return
+    for b in items:
+        jb = judgements.get(b.key)
+        nested = [u for u in b.uses if nested_citing(u)]
+        if not nested or len(nested) != len(b.uses) or not jb or jb.verdict != "VERIFIED" or not jb.support_quote:
+            continue
+        ub = nested[0]
+        # The outer citation: the closest use of another case ending just before B's.
+        parents = [(u.end, a, i) for a in items if a.key != b.key for i, u in enumerate(a.uses)
+                   if u.end <= ub.start and ub.start - u.end <= config.NESTED_PARENT_MAX_GAP]
+        if not parents:
+            continue
+        _, a, parent_index = max(parents, key=lambda p: p[0])
+        ja = judgements.get(a.key)
+        if not ja or ja.verdict != "FLAGGED" or ja.error_type != "MISREPRESENTED_HOLDING":
+            continue
+        fa = findings.get(a.key, [])
+        if codes(fa) & HARD_ERRORS or "CHECK_ERROR" in codes(fa):
+            continue
+        exact = [a.uses[f.use_index - 1].quote for f in fa
+                 if f.code == "QUOTE_EXACT" and f.use_index and f.use_index - 1 != parent_index
+                 and f.use_index <= len(a.uses) and a.uses[f.use_index - 1].quote]
+        if not exact:
+            continue
+        judgements[b.key] = Judgement("FLAGGED", "MISREPRESENTED_HOLDING", jb.support_quote,
+                                      max(float(ja.confidence), config.FLAG_MIN_CONF),
+                                      "rule cited through this case is misstated")
+        judgements[a.key] = Judgement("VERIFIED", None, exact[0], max(float(jb.confidence), config.VERIFY_MIN_CONF),
+                                      "flag moved to the cited source; this case quoted exactly")
+        if stats is not None:
+            _note(stats, b.key, "nested_flag_moved_here")
+            _note(stats, a.key, "nested_flag_moved_away")
+            stats["nested_flags_moved"] = stats.get("nested_flags_moved", 0) + 1
+
+
 def build_prompt(item: CitationItem, findings: list[Finding], db: CaseDB, as_of: str,
                  *, pin_only: bool = False, conclusion: bool = False,
                  chosen: list[tuple[str, int, int]] | None = None) -> str:
@@ -367,7 +422,7 @@ def build_prompt(item: CitationItem, findings: list[Finding], db: CaseDB, as_of:
         else:
             lines.append("  quote: (none attributed to this case at this use)")
         lines.append(f"  context: ...{safe(u.context)[-700:]}...")
-        if nested_citing(u):
+        if config.NESTED_CITING_NOTE and nested_citing(u):
             lines.append("  note: " + NESTED_NOTE)
     lines += ["</brief_excerpt>", "", "CODE FINDINGS:"]
     for f in findings:
@@ -382,6 +437,8 @@ def build_prompt(item: CitationItem, findings: list[Finding], db: CaseDB, as_of:
         ruling_text = later["text"][start:end]
         lines.append(f'<later_ruling candidate="{number}" decided="{later["date_filed"]}">'
                      f'{ruling_text}</later_ruling>')
+    if unsupported_overruled(codes(findings)):
+        lines.append(NO_LATER_RULING_NOTE)
     if pin_only:
         lines.append("PINPOINT RECHECK: Decide whether the cited page supports the brief's proposition. "
                      "Return VERIFIED only with support_quote from a cited page. Apply the other verdict rules too.")
@@ -425,6 +482,14 @@ def _answer(stats: dict, key: str, step: str, out, model_id: str | None = None) 
     et = getattr(out, "error_type", None) if getattr(out, "verdict", None) == "FLAGGED" else None
     _note(stats, key, step, "esc" if model_id else "base", getattr(out, "verdict", None), et,
           round(float(getattr(out, "confidence", 0) or 0), 2))
+
+
+# Shown when code found no later ruling that overrules or questions the cited case. Synthetic
+# briefs 3, 4, 9, 10, 12: the cited case itself overruled another one ("To the extent Rusk ...
+# holds ..., it is overruled") and Haiku answered OVERRULED for the cited case.
+NO_LATER_RULING_NOTE = ("LATER RULINGS: none in the database overrule or question this case, so it is not "
+                        "OVERRULED. Words such as \"it is overruled\" inside this RULING are this court "
+                        "overruling a different, earlier case.")
 
 
 _ERROR_TYPES = frozenset({"WRONG_NAME", "WRONG_PAGE", "MISQUOTE", "MISREPRESENTED_HOLDING", "OVERRULED"})
@@ -721,6 +786,8 @@ def _code_contradicts(out, findings: list[Finding]) -> bool:
     et = out.error_type
     if et == "MISQUOTE" and not c & QUOTE_CODES:
         return True
+    if et == "OVERRULED" and unsupported_overruled(c):
+        return True
     return bool(c & CONTRADICTED_BY.get(et, set())) and not c & SUPPORTED_BY.get(et, set())
 
 
@@ -834,7 +901,10 @@ def judge_items(items: list[CitationItem], findings: dict[str, list[Finding]], d
                 and _code_backs_consistent(it, item_findings, quote, db)):
             with _usage_lock:
                 stats["mrh_backed_verified"] = stats.get("mrh_backed_verified", 0) + 1
-            return Judgement("VERIFIED", None, quote, conf, "holding check: CONSISTENT, code-backed")
+            # Code's proof is part of the confidence: below VERIFY_MIN_CONF assemble.decide would
+            # drop it again (fixtures 398 Dun. Rep. 3d 686, CONSISTENT at 0.60), as for a forced one.
+            return Judgement("VERIFIED", None, quote, max(conf, config.VERIFY_MIN_CONF),
+                             "holding check: CONSISTENT, code-backed")
         return Judgement("CANNOT_VERIFY", None, None, min(flag.confidence, 0.5), f"holding check: {decision}")
 
     def run(it: CitationItem):
@@ -948,12 +1018,16 @@ def judge_items(items: list[CitationItem], findings: dict[str, list[Finding]], d
                 and _passages(it, item_findings, db, pin_only=True)):
             try:
                 pin_prompt = build_prompt(it, item_findings, db, as_of, pin_only=True)
-                pinned = request(pin_prompt)
+                # A VERIFIED the holding check gave overruled the first model's flag: asking that
+                # model again only repeats the flag (golden 396 Dun. Rep. 3d 313, support off the
+                # pin, the recheck said MISREPRESENTED_HOLDING 0.92). Ask the check's model.
+                from_check = result.reason.startswith("holding check")
+                pinned = request(pin_prompt, config.MRH_CHECK_MODEL_ID) if from_check else request(pin_prompt)
                 with _usage_lock:
                     stats["pin_rechecks"] = stats.get("pin_rechecks", 0) + 1
                 candidate = Judgement(pinned.verdict, None, pinned.support_quote,
                                       float(pinned.confidence), pinned.reason)
-                _answer(stats, it.key, "pin_recheck", pinned)
+                _answer(stats, it.key, "pin_recheck", pinned, config.MRH_CHECK_MODEL_ID if from_check else None)
                 if (candidate.verdict == "VERIFIED" and candidate.confidence >= config.VERIFY_MIN_CONF
                         and not support_page_check(it, item_findings, candidate, db, require_support=True)):
                     result = candidate

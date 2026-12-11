@@ -537,3 +537,14 @@ def test_model_overruled_on_a_preserved_rule_gives_code_verified(tiny_db):
     assert decide(item, f, j, db=tiny_db)[0] == "VERIFIED"
     f2 = f + [Finding("OVERRULE_CANDIDATE", "decided 2025: We overrule X.")]
     assert decide(item, f2, j, db=tiny_db)[:2] == ("FLAGGED", "OVERRULED")
+
+
+def test_model_overruled_with_no_later_ruling_abstains(tiny_db):
+    """No later ruling overrules or questions the case: a model OVERRULED cannot stand (there is
+    no evidence to cut). It abstains rather than taking code's VERIFIED, because the model may not
+    have looked for a lower-priority error (synthetic briefs 3, 4, 9, 10, 12)."""
+    from brief_auditor.assemble import unsupported_overruled
+    doc, item, f = _quoted_item(tiny_db, GOOD_QUOTE)
+    assert unsupported_overruled({x.code for x in f})
+    j = Judgement("FLAGGED", "OVERRULED", None, 0.92, "")
+    assert decide(item, f, j, db=tiny_db)[0] == "CANNOT_VERIFY"
