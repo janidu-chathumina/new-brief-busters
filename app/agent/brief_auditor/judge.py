@@ -851,6 +851,7 @@ def judge_items(items: list[CitationItem], findings: dict[str, list[Finding]], d
             _note(stats, it.key, "first_failed", type(e).__name__)
             raise
         _answer(stats, it.key, "first", out)
+        escalated = None
         # Escalation: only if a stronger model is set, the answer is unsure
         # (confidence < ESCALATE_BELOW, 0.70, or any CANNOT_VERIFY) and there is time for one
         # more full call (JUDGE_TIMEOUT plus 5 s of margin) before the deadline.
@@ -886,6 +887,7 @@ def judge_items(items: list[CitationItem], findings: dict[str, list[Finding]], d
                 _answer(stats, it.key, "escalated", out2, config.ESCALATE_MODEL_ID)
                 # The holding check reads the passages the answer it checks was given.
                 out, prompt = out2, esc_prompt
+                escalated = out2
             except Exception as e:
                 # Escalation is optional: on failure, keep the first answer.
                 # The message, not just the class name: every escalation failure looks like
@@ -963,6 +965,17 @@ def judge_items(items: list[CitationItem], findings: dict[str, list[Finding]], d
         # The item's answer after every step (no model label: it may come from either).
         _note(stats, it.key, "judge_result", result.verdict,
               result.error_type if result.verdict == "FLAGGED" else None, round(float(result.confidence), 2))
+        # The stronger model already decided, only below the confidence bar: if this abstain
+        # alone sinks the brief, force_decisions takes this answer instead of asking the same
+        # model again (exam brief 31: two forced calls repeated the escalated VERIFIED, +6.7 s).
+        # Kept only when nothing after escalation changed the verdict (plain values: stats go
+        # to JSON).
+        if (escalated is not None and result.verdict in {"VERIFIED", "FLAGGED"}
+                and result.verdict == escalated.verdict and result.support_quote):
+            with _usage_lock:
+                stats.setdefault("esc_leans", {})[it.key] = [
+                    result.verdict, result.error_type if result.verdict == "FLAGGED" else None,
+                    result.support_quote, float(result.confidence)]
         return result
 
     ex = ThreadPoolExecutor(max_workers=config.JUDGE_MAX_WORKERS)
@@ -1014,6 +1027,7 @@ def force_decisions(items: list[CitationItem], findings: dict[str, list[Finding]
     model_id = config.ESCALATE_MODEL_ID or None
 
     leans = stats.get("mrh_lean_flags", {})
+    esc_leans = stats.get("esc_leans", {})
 
     def ask(prompt: str, key: str):
         """One forced call: the reply if it decides (VERIFIED or FLAGGED), else None."""
@@ -1045,19 +1059,42 @@ def force_decisions(items: list[CitationItem], findings: dict[str, list[Finding]
             _note(stats, it.key, "forced_from_lean", lean[0])
             return Judgement("FLAGGED", lean[0], lean[1], max(lean[2], config.VERIFY_MIN_CONF),
                              "doomed brief: holding check leaned CONTRADICTS")
+        esc = esc_leans.get(it.key)
+        if esc and esc[0] in {"VERIFIED", "FLAGGED"} and esc[2] and (esc[0] == "VERIFIED" or esc[1]):
+            with _usage_lock:
+                stats["forced_from_escalation"] = stats.get("forced_from_escalation", 0) + 1
+            _note(stats, it.key, "forced_from_escalation", esc[0])
+            return Judgement(esc[0], esc[1], esc[2], max(esc[3], config.VERIFY_MIN_CONF),
+                             "doomed brief: escalated answer below the confidence bar")
         prompt = build_prompt(it, findings.get(it.key, []), db, as_of, conclusion=True) + FORCE_NOTE
-        out = None
-        # A reply that still abstains, or a failed call, is asked once more while a full
-        # call still fits (exam brief 31: 2 of 11 replays lost Landry to one dropped reply).
-        for attempt in range(config.FORCE_DECISION_TRIES):
-            if attempt and deadline - time.monotonic() <= config.JUDGE_TIMEOUT:
-                _note(stats, it.key, "forced_no_time_for_retry")
-                break
-            out = ask(prompt, it.key)
-            if out is not None:
-                break
-        if out is None:
+
+        def sample():
+            # A reply that still abstains, or a failed call, is asked once more while a full
+            # call still fits (exam brief 31: 2 of 11 replays lost Landry to one dropped reply).
+            out = None
+            for attempt in range(config.FORCE_DECISION_TRIES):
+                if attempt and deadline - time.monotonic() <= config.JUDGE_TIMEOUT:
+                    _note(stats, it.key, "forced_no_time_for_retry")
+                    break
+                out = ask(prompt, it.key)
+                if out is not None:
+                    break
+            return out
+
+        # Samples side by side (no extra wait): the stronger model has no temperature, and on
+        # exam brief 31 (204 F.3d 1125) one forced call in three said VERIFIED on a misread
+        # holding (-1, brief lost). VERIFIED stands only when every sample agrees; when they
+        # split, the FLAGGED answer is taken: a wrong flag costs half what a wrong VERIFIED costs.
+        with ThreadPoolExecutor(max_workers=config.FORCE_SAMPLES) as pair:
+            outs = [o for o in pair.map(lambda _: sample(), range(config.FORCE_SAMPLES)) if o is not None]
+        if not outs:
             return None
+        flags = [o for o in outs if o.verdict == "FLAGGED"]
+        if flags and len(flags) < len(outs):
+            with _usage_lock:
+                stats["forced_split"] = stats.get("forced_split", 0) + 1
+            _note(stats, it.key, "forced_split", len(flags), len(outs))
+        out = flags[0] if flags else outs[0]
         et = out.error_type if out.verdict == "FLAGGED" else None
         return Judgement(out.verdict, et, out.support_quote,
                          max(float(out.confidence), config.VERIFY_MIN_CONF), out.reason,
