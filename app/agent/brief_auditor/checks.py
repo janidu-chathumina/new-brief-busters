@@ -629,6 +629,10 @@ def run_checks(item: CitationItem, db: CaseDB, as_of: str) -> list[Finding]:
             continue  # quote too short to check
         code, span, score, detail = res
         out.append(Finding(code, detail, span=span, score=score, use_index=use_index))
+        # Exact only through a hyphen put back at a line end: assemble.decide abstains.
+        if code == "QUOTE_EXACT" and _rejoin_line_hyphens(u.quote, db.normed(rec)[0]) != u.quote:
+            out.append(Finding("QUOTE_LINEBREAK_HYPHEN", "exact only with a hyphen restored at a line end",
+                               span=span, use_index=use_index))
         if span:
             seg = text[span[0]:span[1]]
             kc = keyword_change(u.quote, seg)

@@ -98,6 +98,10 @@ def test_structured_judgement_and_usage(tiny_db, patched):
     res = judge.judge_items(items, f, tiny_db, "2020-01-01", time.monotonic() + 30, stats)
     j = res["412 Dun. Rep. 3d 218"]
     assert (j.verdict, j.error_type) == ("FLAGGED", "MISQUOTE")
+    # The decision trail (log-only): the first answer and the judge's result, labels only.
+    steps = stats.pop("trail")["412 Dun. Rep. 3d 218"]
+    assert steps[0][:4] == ["first", "base", "FLAGGED", "MISQUOTE"]
+    assert steps[-1][:3] == ["judge_result", "FLAGGED", "MISQUOTE"]
     assert stats == {"llm_calls": 1, "input_tokens": 900, "output_tokens": 40, "max_prompt_bytes": stats["max_prompt_bytes"]}
     assert calls[0]["modelId"] == config.MODEL_ID and calls[0]["inferenceConfig"]["temperature"] == 0
 

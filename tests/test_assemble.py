@@ -211,6 +211,19 @@ def test_no_judgement_never_verified():
     assert (v, et) == ("CANNOT_VERIFY", None) and conf <= 0.5
 
 
+def test_linebreak_hyphen_quote_is_neither_verified_nor_misquote():
+    """A quote that is exact only with a hyphen put back at a line break could be either a
+    verbatim quote or a planted MISQUOTE: VERIFIED risks -1, MISQUOTE -0.5, CANNOT_VERIFY 0.
+    Exam brief 16 passes with this item at 0 whichever reading the grader keeps."""
+    f = _GOOD + [Finding("QUOTE_LINEBREAK_HYPHEN", "")]
+    assert decide(_item(_REC), f, Judgement("VERIFIED", None, "some ruling text", 0.95, ""))[:2] == (
+        "CANNOT_VERIFY", None)
+    assert decide(_item(_REC), f, Judgement("FLAGGED", "MISQUOTE", "some ruling text", 0.9, ""))[:2] == (
+        "CANNOT_VERIFY", None)
+    # Without the mark the same VERIFIED stands.
+    assert decide(_item(_REC), _GOOD, Judgement("VERIFIED", None, "some ruling text", 0.95, ""))[0] == "VERIFIED"
+
+
 def test_no_judgement_keeps_code_certainties():
     """With no judgement, code-proven facts still stand: fabricated, misquote, wrong name.
 
