@@ -527,6 +527,10 @@ KEY_WORD_SWAPS = [("void", "voidable"), ("shall", "may"), ("must", "may"), ("mus
 # Anything below -> CANNOT_VERIFY. Change only after running the local test score.
 VERIFY_MIN_CONF = 0.70
 FLAG_MIN_CONF = 0.60
+# A MISREPRESENTED_HOLDING flag the holding check rejects becomes VERIFIED (not an abstain)
+# when the check says CONSISTENT at this confidence or more, with a quoted ruling phrase.
+# Golden 11 Dec: all 3 rejected flags on correct citations were expected VERIFIED. 1.01 turns it off.
+MRH_CONSISTENT_VERIFY_MIN_CONF = float(os.environ.get("MRH_CONSISTENT_VERIFY_MIN_CONF", "0.90"))
 # The six error types the contract allows. Any other value would make the output invalid.
 ERROR_TYPES = ["FABRICATED_CASE", "WRONG_NAME", "WRONG_PAGE", "MISQUOTE",
                "MISREPRESENTED_HOLDING", "OVERRULED"]

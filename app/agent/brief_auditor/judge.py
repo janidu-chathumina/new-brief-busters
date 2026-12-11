@@ -632,8 +632,10 @@ def judge_items(items: list[CitationItem], findings: dict[str, list[Finding]], d
         return out
 
     def check_holding_flag(it: CitationItem, prompt: str, flag: Judgement) -> Judgement:
-        """Keep the flag on CONTRADICTS; otherwise CANNOT_VERIFY (a false flag costs 0.5, an
-        abstain nothing). A failed check keeps the flag: it never changes a verdict by itself."""
+        """Keep the flag on CONTRADICTS; a confident CONSISTENT with a quote gives VERIFIED
+        (assemble.decide still applies its confidence and code-finding vetoes); otherwise
+        CANNOT_VERIFY (a false flag costs 0.5, an abstain nothing). A failed check keeps the
+        flag: it never changes a verdict by itself."""
         with _usage_lock:
             stats["llm_calls"] += 1
             stats["mrh_checks"] = stats.get("mrh_checks", 0) + 1
@@ -645,10 +647,13 @@ def judge_items(items: list[CitationItem], findings: dict[str, list[Finding]], d
         with _usage_lock:
             stats["input_tokens"] += ti
             stats["output_tokens"] += to
+            stats.setdefault("mrh_decisions", {})[it.key] = [decision, round(conf, 2)]
         if decision == "CONTRADICTS" and conf >= config.FLAG_MIN_CONF:
             return dataclasses.replace(flag, support_quote=flag.support_quote or quote)
         with _usage_lock:
             stats["mrh_dropped"] = stats.get("mrh_dropped", 0) + 1
+        if decision == "CONSISTENT" and quote and conf >= config.MRH_CONSISTENT_VERIFY_MIN_CONF:
+            return Judgement("VERIFIED", None, quote, conf, "holding check: CONSISTENT")
         return Judgement("CANNOT_VERIFY", None, None, min(flag.confidence, 0.5), f"holding check: {decision}")
 
     def run(it: CitationItem):

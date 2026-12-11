@@ -395,6 +395,17 @@ def test_holding_flag_stands_only_when_the_check_finds_a_contradiction(tiny_db, 
     assert dropped.verdict == "CANNOT_VERIFY" and stats["mrh_dropped"] == 1
 
 
+def test_confident_consistent_check_with_a_quote_gives_verified(tiny_db, monkeypatch):
+    q = "A contract signed under economic duress is voidable"
+    ok, stats = _holding_flag_run(tiny_db, monkeypatch,
+                                  '{"decision":"CONSISTENT","support_quote":"%s","confidence":0.93,"reason":"r"}' % q)
+    assert (ok.verdict, ok.error_type, ok.support_quote) == ("VERIFIED", None, q)
+    assert list(stats["mrh_decisions"].values()) == [["CONSISTENT", 0.93]]
+    for reply in ('{"decision":"CONSISTENT","support_quote":"%s","confidence":0.8,"reason":"r"}' % q,
+                  '{"decision":"UNCLEAR","support_quote":"%s","confidence":0.95,"reason":"r"}' % q):
+        assert _holding_flag_run(tiny_db, monkeypatch, reply)[0].verdict == "CANNOT_VERIFY"
+
+
 def test_failed_holding_check_keeps_the_flag(tiny_db, monkeypatch):
     """An error in the check call never changes a verdict by itself."""
     kept, _ = _holding_flag_run(tiny_db, monkeypatch, None)
