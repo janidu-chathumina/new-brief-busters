@@ -412,6 +412,17 @@ def test_holding_flag_stands_only_when_the_check_finds_a_contradiction(tiny_db, 
     assert dropped.verdict == "CANNOT_VERIFY" and stats["mrh_dropped"] == 1
 
 
+def test_confident_consistent_check_with_a_quote_gives_verified(tiny_db, monkeypatch):
+    q = "A contract signed under economic duress is voidable"
+    ok, stats = _holding_flag_run(tiny_db, monkeypatch,
+                                  '{"decision":"CONSISTENT","support_quote":"%s","confidence":0.93,"reason":"r"}' % q)
+    assert (ok.verdict, ok.error_type, ok.support_quote) == ("VERIFIED", None, q)
+    assert list(stats["mrh_decisions"].values()) == [["CONSISTENT", 0.93]]
+    for reply in ('{"decision":"CONSISTENT","support_quote":"%s","confidence":0.8,"reason":"r"}' % q,
+                  '{"decision":"UNCLEAR","support_quote":"%s","confidence":0.95,"reason":"r"}' % q):
+        assert _holding_flag_run(tiny_db, monkeypatch, reply)[0].verdict == "CANNOT_VERIFY"
+
+
 def test_failed_holding_check_keeps_the_flag(tiny_db, monkeypatch):
     """An error in the check call never changes a verdict by itself."""
     kept, _ = _holding_flag_run(tiny_db, monkeypatch, None)
@@ -622,3 +633,53 @@ def test_failed_outline_pick_still_escalates(tiny_db, monkeypatch):
     stats = {}
     judge.judge_items(items, findings, db, "2020-01-01", time.monotonic() + 60, stats)
     assert stats.get("outline_picks") == 1 and stats.get("escalations") == 1
+
+
+def test_consistent_check_gives_verified_only_if_no_use_abstained(tiny_db, monkeypatch):
+    """The holding check reads only the prompt behind the flag (here a per-use call). Its
+    CONSISTENT turns the item VERIFIED only when the rest of the item was VERIFIED: if the
+    whole-item call abstained, the item stays CANNOT_VERIFY (a wrong VERIFIED costs -1)."""
+    t = ("A landlord's acceptance of rent never waives a breach of the lease in any circumstance. "
+         "Harlow v. Benning, 412 Dun. Rep. 3d 218, 220 (2019). Later the court said: “A contract signed "
+         "under economic duress is voidable, not void.” Harlow, 412 Dun. Rep. 3d at 221.")
+    items = find_items(doc_of(t), tiny_db)
+    findings = {i.key: run_checks(i, tiny_db, "2020-01-01") for i in items}
+    q = "A contract signed under economic duress is voidable"
+
+    def run(whole):
+        class FakeAgent:
+            def __init__(self, system_prompt):
+                self.system_prompt = system_prompt
+
+            def __call__(self, prompt):
+                if self.system_prompt is judge.MRH_CHECK_PROMPT:
+                    return '{"decision":"CONSISTENT","support_quote":"%s","confidence":0.95,"reason":"r"}' % q
+                if prompt.count("- printed name:") > 1:
+                    return '{"verdict":"%s","error_type":null,"support_quote":"%s","confidence":0.9}' % (whole, q)
+                return '{"verdict":"FLAGGED","error_type":"MISREPRESENTED_HOLDING","support_quote":"%s","confidence":0.9}' % q
+        monkeypatch.setattr(config, "JUDGE_MODE", "real")
+        monkeypatch.setattr(config, "MRH_CHECK", True)
+        monkeypatch.setattr(config, "ESCALATE_MODEL_ID", "")
+        monkeypatch.setattr(judge, "_new_agent", lambda system_prompt, *a, **k: FakeAgent(system_prompt))
+        monkeypatch.setattr(judge, "_usage", lambda _: (10, 5))
+        stats = {}
+        out = judge.judge_items(items, findings, tiny_db, "2020-01-01", time.monotonic() + 30, stats)
+        assert stats.get("per_use_checks") == 1 and stats.get("mrh_checks") == 1
+        return out[items[0].key].verdict
+    assert run("VERIFIED") == "VERIFIED"
+    assert run("CANNOT_VERIFY") == "CANNOT_VERIFY"
+
+
+def test_forced_decision_takes_the_holding_checks_lean_without_a_call(monkeypatch):
+    """A flag the check dropped at CONTRADICTS below FLAG_MIN_CONF comes back when the brief
+    is doomed, with no new call (golden brief 11: a fresh forced call said VERIFIED, -1)."""
+    from brief_auditor.datatypes import CitationItem
+    monkeypatch.setattr(judge.config, "JUDGE_MODE", "real")
+    called = []
+    monkeypatch.setattr(judge, "_call_with_retry", lambda *a, **k: called.append(1))
+    it = CitationItem("1 U.S. 1", [], {"text_status": "available", "text": "x"})
+    stats = {"mrh_lean_flags": {"1 U.S. 1": ["MISREPRESENTED_HOLDING", "the court held otherwise", 0.62]}}
+    out = judge.force_decisions([it], {}, None, "2021-12-31", time.monotonic() + 30, stats)
+    j = out["1 U.S. 1"]
+    assert (j.verdict, j.error_type, j.support_quote) == ("FLAGGED", "MISREPRESENTED_HOLDING", "the court held otherwise")
+    assert j.confidence >= judge.config.VERIFY_MIN_CONF and not called and stats["forced_from_lean"] == 1

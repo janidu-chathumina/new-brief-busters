@@ -437,7 +437,13 @@ def _new_agent(system_prompt: str, model_id: str | None = None):
     stable, and a small max_tokens keeps output cost low.
     """
     from strands import Agent
-    model = build_model(model_id, config.JUDGE_MAX_TOKENS)
+    # Models without temperature (Sonnet 5.5) think before answering, and the thinking counts
+    # toward max_tokens: at 1200 the forced call on exam brief 31 failed with
+    # MaxTokensReachedException. Only the tokens used are billed.
+    max_tokens = config.JUDGE_MAX_TOKENS
+    if model_id and not config.model_takes_temperature(model_id):
+        max_tokens = max(max_tokens, config.THINKING_MAX_TOKENS)
+    model = build_model(model_id, max_tokens)
     return Agent(model=model, system_prompt=system_prompt, callback_handler=None)
 
 
@@ -748,8 +754,10 @@ def judge_items(items: list[CitationItem], findings: dict[str, list[Finding]], d
         return out
 
     def check_holding_flag(it: CitationItem, prompt: str, flag: Judgement) -> Judgement:
-        """Keep the flag on CONTRADICTS; otherwise CANNOT_VERIFY (a false flag costs 0.5, an
-        abstain nothing). A failed check keeps the flag: it never changes a verdict by itself."""
+        """Keep the flag on CONTRADICTS; a confident CONSISTENT with a quote gives VERIFIED
+        (assemble.decide still applies its confidence and code-finding vetoes); otherwise
+        CANNOT_VERIFY (a false flag costs 0.5, an abstain nothing). A failed check keeps the
+        flag: it never changes a verdict by itself."""
         with _usage_lock:
             stats["llm_calls"] += 1
             stats["mrh_checks"] = stats.get("mrh_checks", 0) + 1
@@ -761,10 +769,19 @@ def judge_items(items: list[CitationItem], findings: dict[str, list[Finding]], d
         with _usage_lock:
             stats["input_tokens"] += ti
             stats["output_tokens"] += to
+            stats.setdefault("mrh_decisions", {})[it.key] = [decision, round(conf, 2)]
         if decision == "CONTRADICTS" and conf >= config.FLAG_MIN_CONF:
             return dataclasses.replace(flag, support_quote=flag.support_quote or quote)
         with _usage_lock:
             stats["mrh_dropped"] = stats.get("mrh_dropped", 0) + 1
+            if decision == "CONTRADICTS":
+                # Below FLAG_MIN_CONF the flag is dropped, but the lean is kept: if this abstain
+                # alone sinks the brief, force_decisions gives the flag back (plain values only:
+                # stats are written to JSON).
+                stats.setdefault("mrh_lean_flags", {})[it.key] = [
+                    flag.error_type, flag.support_quote or quote, float(flag.confidence)]
+        if decision == "CONSISTENT" and quote and conf >= config.MRH_CONSISTENT_VERIFY_MIN_CONF:
+            return Judgement("VERIFIED", None, quote, conf, "holding check: CONSISTENT")
         return Judgement("CANNOT_VERIFY", None, None, min(flag.confidence, 0.5), f"holding check: {decision}")
 
     def run(it: CitationItem):
@@ -820,6 +837,8 @@ def judge_items(items: list[CitationItem], findings: dict[str, list[Finding]], d
         # One extra call per use that states its own claim beside an exactly quoted use: the
         # quote must not carry the other claim (real golden brief 31, 204 F.3d 1125: -1).
         check_prompt = prompt
+        # Every verdict the whole item and its per-use calls gave (see the holding check below).
+        parts = [result.verdict]
         for idx in _claim_uses(it, item_findings):
             if min(deadline, started + config.JUDGE_TIMEOUT) - time.monotonic() <= config.PIN_RECHECK_MIN_SECONDS:
                 result = Judgement("CANNOT_VERIFY", None, None, 0.5, "use not judged in time")
@@ -837,6 +856,7 @@ def judge_items(items: list[CitationItem], findings: dict[str, list[Finding]], d
             use_et = u.error_type if u.verdict == "FLAGGED" else None
             one = Judgement(u.verdict, use_et, u.support_quote, float(u.confidence), u.reason,
                             getattr(u, "overruling_candidate", None) if use_et == "OVERRULED" else None)
+            parts.append(one.verdict)
             result, check_prompt = _combine_uses(result, one, check_prompt, use_prompt)
         et = result.error_type if result.verdict == "FLAGGED" else None
         # A MISREPRESENTED_HOLDING flag stands only if a second, narrow call also finds the
@@ -845,6 +865,10 @@ def judge_items(items: list[CitationItem], findings: dict[str, list[Finding]], d
                 and not {"IN_DISSENT", "IN_CONCURRENCE"} & codes(item_findings)
                 and min(deadline, started + config.JUDGE_TIMEOUT) - time.monotonic() > config.PIN_RECHECK_MIN_SECONDS):
             result = check_holding_flag(it, check_prompt, result)
+            # The check read only the prompt behind the flag. A CONSISTENT there makes the item
+            # VERIFIED only if no other part of it abstained: an unsure use stays unsure.
+            if result.verdict == "VERIFIED" and "CANNOT_VERIFY" in parts:
+                result = Judgement("CANNOT_VERIFY", None, None, 0.5, "holding check: CONSISTENT, a use abstained")
         # A support passage elsewhere cannot establish that the pin lacks support.
         # Revisit the cited page within the same per-item time budget.
         remaining = min(deadline, started + config.JUDGE_TIMEOUT) - time.monotonic()
@@ -911,7 +935,18 @@ def force_decisions(items: list[CitationItem], findings: dict[str, list[Finding]
         return {}
     model_id = config.ESCALATE_MODEL_ID or None
 
+    leans = stats.get("mrh_lean_flags", {})
+
     def one(it: CitationItem) -> Judgement | None:
+        # The holding check leaned CONTRADICTS but under FLAG_MIN_CONF: that flag is the forced
+        # answer, no new call. Golden brief 11 (326 F.3d 1176): the check said CONTRADICTS 0.55,
+        # and a fresh forced call answered VERIFIED (wrong, -1).
+        lean = leans.get(it.key)
+        if lean and lean[0] and lean[1]:
+            with _usage_lock:
+                stats["forced_from_lean"] = stats.get("forced_from_lean", 0) + 1
+            return Judgement("FLAGGED", lean[0], lean[1], max(lean[2], config.VERIFY_MIN_CONF),
+                             "doomed brief: holding check leaned CONTRADICTS")
         prompt = build_prompt(it, findings.get(it.key, []), db, as_of, conclusion=True) + FORCE_NOTE
         with _usage_lock:
             stats["llm_calls"] = stats.get("llm_calls", 0) + 1
@@ -920,6 +955,8 @@ def force_decisions(items: list[CitationItem], findings: dict[str, list[Finding]
             out, (ti, to) = _call_with_retry(prompt, model_id) if model_id else _call_with_retry(prompt)
         except Exception as e:
             log.warning("forced decision failed for %s: %s", it.key, type(e).__name__)
+            with _usage_lock:
+                stats["forced_failed"] = stats.get("forced_failed", 0) + 1
             return None
         with _usage_lock:
             stats["input_tokens"] = stats.get("input_tokens", 0) + ti
