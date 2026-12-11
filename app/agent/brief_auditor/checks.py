@@ -291,6 +291,29 @@ def _canon(word: str) -> str:
     return w
 
 
+def _rejoin_line_hyphens(quote: str, norm: str) -> str:
+    """Put back a hyphen that text extraction dropped at a line end.
+
+    extract.join_line joins "cita-" + "tion" into "citation", and so also turns a real
+    compound broken at the line end ("single-" + "family") into "singlefamily". A brief word
+    that the ruling never uses, but whose hyphenated form it does use, is read with the
+    hyphen: exam brief 16 quoted "a single-family home" word for word and was flagged MISQUOTE.
+    """
+    compounds = {}
+    for a, b in re.findall(r"\b([a-z]{2,})-([a-z]{2,})\b", norm):
+        compounds.setdefault(a + b, len(a))
+    if not compounds:
+        return quote
+
+    def fix(m: re.Match) -> str:
+        w = m.group(0)
+        cut = compounds.get(w.lower())
+        if cut is None or re.search(r"\b" + re.escape(w.lower()) + r"\b", norm):
+            return w
+        return w[:cut] + "-" + w[cut:]
+    return re.sub(r"[A-Za-z]{5,}", fix, quote)
+
+
 def locate_quote(db: CaseDB, rec: dict, quote: str, pins: list[int] | None = None, *,
                  reporter: str | None = None, omissions: list[tuple[int, int]] | None = None):
     """Find the brief's quote in the ruling.
@@ -306,6 +329,7 @@ def locate_quote(db: CaseDB, rec: dict, quote: str, pins: list[int] | None = Non
     (`*220`) in the ruling is still found.
     """
     norm, idx = db.normed(rec)
+    quote = _rejoin_line_hyphens(quote, norm)
     rx, has_ellipsis = _quote_regex(quote)
     if rx is None:
         return None

@@ -817,3 +817,15 @@ def test_overruling_that_names_its_rule_is_a_candidate_for_a_brief_on_that_rule(
                   "Pritchard v. Cedar River Management, 407 Dun. Rep. 3d 800 (2024).")
     c = codes(run_checks(it, db, "2026-01-01"))
     assert "OVERRULE_CANDIDATE" in c and "OVERRULED_IN_PART" not in c
+
+
+def test_a_compound_split_at_a_line_end_still_matches_the_ruling():
+    """Extraction joins "single-" + "family" at a line end into "singlefamily" (it cannot tell
+    a compound from a split word). A word the ruling only uses hyphenated is read with the
+    hyphen, so a verbatim quote stays QUOTE_EXACT (exam brief 16, a false MISQUOTE)."""
+    from brief_auditor.checks import _rejoin_line_hyphens
+    norm = "a corner lot zoned for single-family use. the citation follows."
+    assert _rejoin_line_hyphens("zoned for singlefamily use", norm) == "zoned for single-family use"
+    # A word the ruling itself prints unhyphenated, or a real change, is left as it is.
+    assert _rejoin_line_hyphens("the citation follows", norm) == "the citation follows"
+    assert _rejoin_line_hyphens("zoned for multifamily use", norm) == "zoned for multifamily use"

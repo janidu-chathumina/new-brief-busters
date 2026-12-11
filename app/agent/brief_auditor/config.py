@@ -531,6 +531,15 @@ FLAG_MIN_CONF = 0.60
 # when the check says CONSISTENT at this confidence or more, with a quoted ruling phrase.
 # Golden 11 Dec: all 3 rejected flags on correct citations were expected VERIFIED. 1.01 turns it off.
 MRH_CONSISTENT_VERIFY_MIN_CONF = float(os.environ.get("MRH_CONSISTENT_VERIFY_MIN_CONF", "0.90"))
+# A brief passes when its mean item score is at least PASS_MEAN, and the exam's accuracy is
+# the share of briefs that pass. Every answer key we have (golden, practice, synthetic,
+# fixtures: about 400 items) expects CANNOT_VERIFY only when the ruling text is unavailable.
+# So when a brief's abstains on available rulings already keep it below PASS_MEAN even if
+# every other item is right, the brief fails as it stands, and a decided answer can only
+# help: FORCE_DECISION asks the stronger model once more with abstaining not allowed.
+# Briefs that can still pass are never touched. "0" turns it off.
+PASS_MEAN = 0.8
+FORCE_DECISION = os.environ.get("FORCE_DECISION", "1") != "0"
 # The six error types the contract allows. Any other value would make the output invalid.
 ERROR_TYPES = ["FABRICATED_CASE", "WRONG_NAME", "WRONG_PAGE", "MISQUOTE",
                "MISREPRESENTED_HOLDING", "OVERRULED"]

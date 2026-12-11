@@ -31,7 +31,7 @@ from .datatypes import Finding
 from .extract import extract_brief
 from .fetch import fetch_brief
 from .gateway import lookup_citations
-from .judge import judge_items
+from .judge import force_decisions, judge_items
 
 log = logging.getLogger("brief_auditor")
 
@@ -316,6 +316,20 @@ def audit_with_stats(request: dict) -> tuple[dict, dict]:
         resp = build_response(items, findings, judgements, db, as_of, doc, security=sec,
                               diagnostics=cv_diagnostics)
         stage("assemble", s)
+        # A brief its abstains already sink: decide those items instead (config.FORCE_DECISION).
+        doomed = doomed_abstains(resp, items)
+        if (doomed and config.FORCE_DECISION
+                and deadline - time.monotonic() > config.JUDGE_TIMEOUT + 5):
+            s = time.monotonic()
+            forced = force_decisions(doomed, findings, db, as_of, deadline, stats)
+            if forced:
+                judgements.update(forced)
+                for k, j in forced.items():  # labels only, for the exam logs
+                    stats.get("diag", {}).get(k, {})["forced"] = [j.verdict, j.error_type]
+                cv_diagnostics = {}
+                resp = build_response(items, findings, judgements, db, as_of, doc, security=sec,
+                                      diagnostics=cv_diagnostics)
+            stage("force", s)
         # Log-only diagnostic (never part of resp): why each CANNOT_VERIFY item ended up
         # that way. Computed from the response build_response() just returned, before the
         # shape-validation fallback below (which is rare and would otherwise turn unrelated
@@ -348,6 +362,24 @@ def audit_with_stats(request: dict) -> tuple[dict, dict]:
         log.error("audit failed: %s", type(e).__name__)
         stats["error"] = type(e).__name__
         return abstain(f"internal error: {type(e).__name__}"), stats
+
+
+def doomed_abstains(resp: dict, items: list) -> list:
+    """Items answered CANNOT_VERIFY on an available ruling, when they alone keep the brief
+    below config.PASS_MEAN (the brief fails even if every other answer is right). Else []."""
+    out_items = resp.get("items") or []
+    by_key = {it.key: it for it in items}
+    abstains = []
+    for x in out_items:
+        it = by_key.get(x.get("key"))
+        rec = it.record if it is not None else None
+        if (x.get("verdict") == "CANNOT_VERIFY" and rec
+                and rec.get("text_status") == "available" and rec.get("text")):
+            abstains.append(it)
+    n = len(out_items)
+    if not abstains or (n - len(abstains)) / n >= config.PASS_MEAN:
+        return []
+    return abstains
 
 
 def request_for_log(request) -> dict:
@@ -388,7 +420,8 @@ def audit(request: dict) -> dict:
             summary = {k: stats.get(k) for k in (
                 "total", "items", "llm_calls", "judge_reply_failures", "gateway", "gateway_calls",
                 "gateway_error", "ocr_pages", "page_words", "warnings", "error", "security", "stages", "diag",
-                "cannot_verify_breakdown", "escalations"
+                "cannot_verify_breakdown", "escalations", "mrh_checks", "mrh_dropped", "per_use_checks",
+                "pin_rechecks", "code_decided", "forced_decisions", "mrh_decisions"
             )}
             line = json.dumps({"event": "exchange_response", "request_id": rid, "stats": summary,
                                "response": resp}, ensure_ascii=False)

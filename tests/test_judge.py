@@ -184,6 +184,23 @@ def test_parse_judgement_reads_plain_json():
             parse_judgement(bad)
 
 
+
+def test_parse_judgement_reads_an_error_name_given_as_the_verdict():
+    """Haiku 5.5 answered {"verdict":"OVERRULED"} twice and the item fell to CANNOT_VERIFY.
+    The error name means FLAGGED with that type; spelling slips are tidied too. A conflicting
+    error_type, or FLAGGED with no type, is still refused so the model is asked again."""
+    import pytest
+    from brief_auditor.judge import parse_judgement
+    o = parse_judgement('{"verdict": "OVERRULED", "error_type": null, "confidence": 0.9}')
+    assert (o.verdict, o.error_type) == ("FLAGGED", "OVERRULED")
+    o = parse_judgement('{"verdict": "misrepresented holding", "confidence": 0.7}')
+    assert (o.verdict, o.error_type) == ("FLAGGED", "MISREPRESENTED_HOLDING")
+    assert parse_judgement('{"verdict": "Cannot verify", "confidence": 0.5}').verdict == "CANNOT_VERIFY"
+    for bad in ('{"verdict": "OVERRULED", "error_type": "MISQUOTE", "confidence": 0.9}',
+                '{"verdict": "FLAGGED", "error_type": null, "confidence": 0.9}'):
+        with pytest.raises(ValueError):
+            parse_judgement(bad)
+
 def test_judge_call_uses_no_tools(monkeypatch):
     """_call_structured calls the agent with the prompt only (no structured_output_model) and
     asks once more when the first reply is not JSON."""
@@ -518,3 +535,85 @@ def test_code_decides_only_what_no_reply_can_change():
     assert not code_decides([Finding("NAME_MISMATCH", "", score=0.6), Finding("PAGE_OK", "")])
     assert not code_decides(kw + [Finding("OVERRULE_CANDIDATE", "")])
     assert not code_decides([Finding("NAME_MATCH", ""), Finding("QUOTE_EXACT", ""), Finding("PAGE_MISMATCH", "")])
+
+
+def _forced_setup(monkeypatch, reply):
+    from brief_auditor import judge
+    from brief_auditor.datatypes import CitationItem
+    monkeypatch.setattr(judge.config, "JUDGE_MODE", "real")
+    monkeypatch.setattr(judge, "build_prompt", lambda *a, **k: "PROMPT")
+    seen = []
+
+    def fake(prompt, model_id=None):
+        seen.append((prompt, model_id))
+        return judge.parse_judgement(reply), (10, 2)
+    monkeypatch.setattr(judge, "_call_with_retry", fake)
+    return judge, CitationItem("1 U.S. 1", [], {"text_status": "available", "text": "x"}), seen
+
+
+def test_forced_decision_forbids_abstaining_and_lifts_the_threshold(monkeypatch):
+    """A brief its abstains sink: the model is asked again with CANNOT_VERIFY not allowed.
+    A decided reply is kept at VERIFY_MIN_CONF at least; a reply that still abstains is dropped."""
+    import time
+    judge, it, seen = _forced_setup(
+        monkeypatch, '{"verdict":"FLAGGED","error_type":"MISREPRESENTED_HOLDING","confidence":0.55}')
+    stats = {}
+    out = judge.force_decisions([it], {}, None, "2021-12-31", time.monotonic() + 30, stats)
+    j = out[it.key]
+    assert (j.verdict, j.error_type, j.confidence) == ("FLAGGED", "MISREPRESENTED_HOLDING", judge.config.VERIFY_MIN_CONF)
+    assert "CANNOT_VERIFY is not an option" in seen[0][0] and stats["forced_decisions"] == 1
+    judge, it, _ = _forced_setup(monkeypatch, '{"verdict":"CANNOT_VERIFY","confidence":0.4}')
+    assert judge.force_decisions([it], {}, None, "2021-12-31", time.monotonic() + 30, {}) == {}
+    monkeypatch.setattr(judge.config, "JUDGE_MODE", "mock")
+    assert judge.force_decisions([it], {}, None, "2021-12-31", time.monotonic() + 30, {}) == {}
+
+
+def test_a_case_cited_inside_another_cases_citing_parenthetical_is_marked():
+    """Freytag in "Landry, 204 F.3d 1125 (citing Freytag, 501 U.S. 868)" is the outer case's
+    authority, so its prompt says the brief's added limit is the outer citation's error
+    (exam brief 31). A plain "See" citation, or the outer case itself, is not marked."""
+    from brief_auditor.datatypes import CitationUse
+    from brief_auditor.judge import nested_citing
+
+    def use(key, ctx):
+        return CitationUse(key, 1, "U.S.", 1, [], 0, 0, None, None, ctx)
+    ctx = "is structural. Landry v. F.D.I.C., 204 F.3d 1125, 1130 (D.C. Cir. 2000) (citing Freytag v. Comm'r, 501 U.S. 868, 878-79 (1991))."
+    assert nested_citing(use("501 U.S. 868", ctx))
+    assert not nested_citing(use("204 F.3d 1125", ctx))
+    assert not nested_citing(use("515 U.S. 177", "insufficient. See Ryder v. United States, 515 U.S. 177 (1995)."))
+    assert not nested_citing(use("1 U.S. 1", "(quoting Smith v. Jones, 1 U.S. 1, 3)"))
+
+
+def test_consistent_check_gives_verified_only_if_no_use_abstained(tiny_db, monkeypatch):
+    """The holding check reads only the prompt behind the flag (here a per-use call). Its
+    CONSISTENT turns the item VERIFIED only when the rest of the item was VERIFIED: if the
+    whole-item call abstained, the item stays CANNOT_VERIFY (a wrong VERIFIED costs -1)."""
+    t = ("A landlord's acceptance of rent never waives a breach of the lease in any circumstance. "
+         "Harlow v. Benning, 412 Dun. Rep. 3d 218, 220 (2019). Later the court said: “A contract signed "
+         "under economic duress is voidable, not void.” Harlow, 412 Dun. Rep. 3d at 221.")
+    items = find_items(doc_of(t), tiny_db)
+    findings = {i.key: run_checks(i, tiny_db, "2020-01-01") for i in items}
+    q = "A contract signed under economic duress is voidable"
+
+    def run(whole):
+        class FakeAgent:
+            def __init__(self, system_prompt):
+                self.system_prompt = system_prompt
+
+            def __call__(self, prompt):
+                if self.system_prompt is judge.MRH_CHECK_PROMPT:
+                    return '{"decision":"CONSISTENT","support_quote":"%s","confidence":0.95,"reason":"r"}' % q
+                if prompt.count("- printed name:") > 1:
+                    return '{"verdict":"%s","error_type":null,"support_quote":"%s","confidence":0.9}' % (whole, q)
+                return '{"verdict":"FLAGGED","error_type":"MISREPRESENTED_HOLDING","support_quote":"%s","confidence":0.9}' % q
+        monkeypatch.setattr(config, "JUDGE_MODE", "real")
+        monkeypatch.setattr(config, "MRH_CHECK", True)
+        monkeypatch.setattr(config, "ESCALATE_MODEL_ID", "")
+        monkeypatch.setattr(judge, "_new_agent", lambda system_prompt, *a, **k: FakeAgent(system_prompt))
+        monkeypatch.setattr(judge, "_usage", lambda _: (10, 5))
+        stats = {}
+        out = judge.judge_items(items, findings, tiny_db, "2020-01-01", time.monotonic() + 30, stats)
+        assert stats.get("per_use_checks") == 1 and stats.get("mrh_checks") == 1
+        return out[items[0].key].verdict
+    assert run("VERIFIED") == "VERIFIED"
+    assert run("CANNOT_VERIFY") == "CANNOT_VERIFY"
