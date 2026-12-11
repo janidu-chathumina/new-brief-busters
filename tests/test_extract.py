@@ -517,6 +517,8 @@ def test_a_big_page_image_is_sent_as_jpeg_under_the_size_limit(monkeypatch):
     """The vision model refuses images over 3.75 MB (exam briefs 14 and 22 failed so): a
     page image over OCR_MAX_IMAGE_BYTES is sent as JPEG, and image_format names it."""
     from brief_auditor import extract
+    # Colour: a clean grayscale text page compresses better as PNG than as JPEG.
+    monkeypatch.setattr(config, "OCR_GRAYSCALE", False)
     doc = pymupdf.open()
     page = doc.new_page()
     page.insert_textbox(pymupdf.Rect(72, 72, 540, 700), "Scanned brief text. " * 200, fontsize=9)

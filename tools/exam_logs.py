@@ -130,7 +130,10 @@ def main() -> int:
     ap.add_argument("--group", help="log group name (default: every AgentCore runtime group)")
     ap.add_argument("--show", help="print the full request and response of one request_id")
     ap.add_argument("--file", help="read a CloudWatch Logs Insights export (JSON/CSV) instead of AWS")
+    ap.add_argument("--trail", action="store_true",
+                    help="print every item's decision trail (default: only CANNOT_VERIFY items)")
     a = ap.parse_args()
+    show_trail = a.trail
 
     lines = read_export(a.file) if a.file else fetch(a.region, a.hours, a.group)
     out = ROOT / "runs" / f"exam-logs-{time.strftime('%Y%m%d-%H%M%S')}.jsonl"
@@ -180,12 +183,16 @@ def main() -> int:
               f"{str(q.get('as_of', '')):<10} {brief:<26} {len(items):>2}  "
               f"{', '.join(f'{k} {n}' for k, n in sorted(v.items()))[:26]:<26} "
               f"{gwcol[:14]:<14} {st.get('llm_calls', 0) or 0:>3} {st.get('total') or 0:>5.1f}  {note}")
-        # Why each CANNOT_VERIFY item ended there (pipeline logs code codes + judge verdict).
+        # Why each CANNOT_VERIFY item ended there (pipeline logs code codes + judge verdict),
+        # and the decision trail: every model answer and step (judge._note).
         diag = st.get("diag") or {}
         for i in items:
             d = diag.get(i.get("key"))
-            if i.get("verdict") == "CANNOT_VERIFY" and d:
-                print(f"{'':10}CANNOT_VERIFY {i['key'][:30]:<30} codes {','.join(d.get('codes') or [])}  judge {d.get('judge')}")
+            if d and (show_trail or i.get("verdict") == "CANNOT_VERIFY"):
+                v = i.get("verdict") + (f"/{i['error_type']}" if i.get("error_type") else "")
+                print(f"{'':10}{v:<28} {i['key'][:30]:<30} codes {','.join(d.get('codes') or [])}  judge {d.get('judge')}")
+                for step in d.get("trail") or []:
+                    print(f"{'':14}- " + " ".join(str(x) for x in step))
     print(f"\nverdicts: {dict(totals)}")
     print(f"gateway:  {dict(gw)}   (\"ok\" = the Gateway tool call worked; Architecture counts these)")
     return 0

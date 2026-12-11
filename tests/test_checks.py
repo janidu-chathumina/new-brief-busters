@@ -829,3 +829,24 @@ def test_a_compound_split_at_a_line_end_still_matches_the_ruling():
     # A word the ruling itself prints unhyphenated, or a real change, is left as it is.
     assert _rejoin_line_hyphens("the citation follows", norm) == "the citation follows"
     assert _rejoin_line_hyphens("zoned for multifamily use", norm) == "zoned for multifamily use"
+
+
+def test_a_quote_that_matches_only_with_a_rejoined_hyphen_is_marked():
+    """The rejoined hyphen is a guess: the brief may print "single-family" (broken at the line
+    end) or "singlefamily" (a planted change). The quote is still located (QUOTE_EXACT), but
+    QUOTE_LINEBREAK_HYPHEN says its exactness rests on that guess (exam brief 16: MISQUOTE in
+    two runs and VERIFIED in the next; the leaderboard counted one of them wrong)."""
+    from brief_auditor.casedb import CaseDB
+    db = CaseDB([{"case_id": "g", "case_name": "Greywater Holdings v. City of Ashby",
+                  "citations": ["392 Dun. Rep. 3d 204"], "court": "Dun. Ct. App.", "date_filed": "2012-01-01",
+                  "text_status": "available",
+                  "text": "Greywater Holdings v. City of Ashby\nThe record showed that a single-family home on "
+                          "the lot could sell for $310,000, a fair return."}])
+    joined = item(db, "As the court explained, “a singlefamily home on the lot could sell for $310,000.” "
+                      "Greywater Holdings v. City of Ashby, 392 Dun. Rep. 3d 204 (2012).")
+    c = codes(run_checks(joined, db, "2026-01-01"))
+    assert "QUOTE_EXACT" in c and "QUOTE_LINEBREAK_HYPHEN" in c
+    printed = item(db, "As the court explained, “a single-family home on the lot could sell for $310,000.” "
+                       "Greywater Holdings v. City of Ashby, 392 Dun. Rep. 3d 204 (2012).")
+    c = codes(run_checks(printed, db, "2026-01-01"))
+    assert "QUOTE_EXACT" in c and "QUOTE_LINEBREAK_HYPHEN" not in c

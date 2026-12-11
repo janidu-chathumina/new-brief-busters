@@ -65,6 +65,18 @@ _NO_ITEM = {"text_status": "available", "text": "x"}  # stand-in record when dec
 
 def decide(item: CitationItem, f: list[Finding], j: Judgement | None,
            *, db: CaseDB | None = None) -> tuple[str, str | None, float]:
+    """The verdict of _decide, except that a quote exact only through a hyphen restored at a
+    line end (QUOTE_LINEBREAK_HYPHEN) is never VERIFIED or MISQUOTE: either could be the
+    wrong reading, so CANNOT_VERIFY (config.LINEBREAK_HYPHEN_ABSTAIN). Other errors stand."""
+    v, et, conf = _decide(item, f, j, db=db)
+    if (config.LINEBREAK_HYPHEN_ABSTAIN and "QUOTE_LINEBREAK_HYPHEN" in codes(f)
+            and (v == "VERIFIED" or et == "MISQUOTE")):
+        return "CANNOT_VERIFY", None, min(conf, 0.5)
+    return v, et, conf
+
+
+def _decide(item: CitationItem, f: list[Finding], j: Judgement | None,
+            *, db: CaseDB | None = None) -> tuple[str, str | None, float]:
     """Turn code findings and the model's judgement into the final verdict.
 
     Takes the citation, its code findings and the judgement (None if there was no call

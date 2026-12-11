@@ -407,6 +407,26 @@ def build_prompt(item: CitationItem, findings: list[Finding], db: CaseDB, as_of:
 _usage_lock = threading.Lock()
 
 
+def _note(stats: dict, key: str, step: str, *values) -> None:
+    """Add one step to a citation's decision trail (stats["trail"][key], log-only).
+
+    Each step is [name, values...]: model answers as [step, "base" | "esc", verdict,
+    error_type, confidence], other steps as labels, counts and exception class names. Never
+    brief or ruling text (the brief is untrusted data). Why: the exam logs showed only the
+    judge's last verdict, so how an item ended (escalated or not, what the per-use call and
+    the holding check said, a dropped forced reply) had to be rebuilt by replaying the brief.
+    """
+    with _usage_lock:
+        stats.setdefault("trail", {}).setdefault(key, []).append([step, *values])
+
+
+def _answer(stats: dict, key: str, step: str, out, model_id: str | None = None) -> None:
+    """Note one model answer: which model, verdict, error type and confidence."""
+    et = getattr(out, "error_type", None) if getattr(out, "verdict", None) == "FLAGGED" else None
+    _note(stats, key, step, "esc" if model_id else "base", getattr(out, "verdict", None), et,
+          round(float(getattr(out, "confidence", 0) or 0), 2))
+
+
 _ERROR_TYPES = frozenset({"WRONG_NAME", "WRONG_PAGE", "MISQUOTE", "MISREPRESENTED_HOLDING", "OVERRULED"})
 
 
@@ -743,6 +763,8 @@ def judge_items(items: list[CitationItem], findings: dict[str, list[Finding]], d
     skipped = [it for it in todo if config.SKIP_CODE_DECIDED and code_decides(findings.get(it.key, []))]
     if skipped:
         stats["code_decided"] = len(skipped)
+        for it in skipped:
+            _note(stats, it.key, "code_decided")
         todo = [it for it in todo if it.key not in {x.key for x in skipped}]
     result: dict[str, Judgement | None] = {}
 
@@ -787,7 +809,9 @@ def judge_items(items: list[CitationItem], findings: dict[str, list[Finding]], d
             decision, quote, conf, (ti, to) = _call_mrh_check(prompt)
         except Exception as e:
             log.warning("holding check failed for %s: %s", it.key, type(e).__name__)
+            _note(stats, it.key, "mrh_check_failed", type(e).__name__)
             return flag
+        _note(stats, it.key, "mrh_check", decision, round(conf, 2))
         with _usage_lock:
             stats["input_tokens"] += ti
             stats["output_tokens"] += to
@@ -821,7 +845,12 @@ def judge_items(items: list[CitationItem], findings: dict[str, list[Finding]], d
         item_findings = findings.get(it.key, [])
         started = time.monotonic()
         prompt = build_prompt(it, item_findings, db, as_of)
-        out = request(prompt)
+        try:
+            out = request(prompt)
+        except Exception as e:
+            _note(stats, it.key, "first_failed", type(e).__name__)
+            raise
+        _answer(stats, it.key, "first", out)
         # Escalation: only if a stronger model is set, the answer is unsure
         # (confidence < ESCALATE_BELOW, 0.70, or any CANNOT_VERIFY) and there is time for one
         # more full call (JUDGE_TIMEOUT plus 5 s of margin) before the deadline.
@@ -846,12 +875,15 @@ def judge_items(items: list[CitationItem], findings: dict[str, list[Finding]], d
                         with _usage_lock:
                             stats["input_tokens"] += ti
                             stats["output_tokens"] += to
+                        _note(stats, it.key, "outline_pick", len(chosen))
                     except Exception as e:
                         log.warning("outline pick failed for %s: %s", it.key, type(e).__name__)
+                        _note(stats, it.key, "outline_pick_failed", type(e).__name__)
                 esc_prompt = build_prompt(it, item_findings, db, as_of, conclusion=True, chosen=chosen)
                 out2 = request(esc_prompt, config.ESCALATE_MODEL_ID)
                 with _usage_lock:
                     stats["escalations"] = stats.get("escalations", 0) + 1
+                _answer(stats, it.key, "escalated", out2, config.ESCALATE_MODEL_ID)
                 # The holding check reads the passages the answer it checks was given.
                 out, prompt = out2, esc_prompt
             except Exception as e:
@@ -862,6 +894,7 @@ def judge_items(items: list[CitationItem], findings: dict[str, list[Finding]], d
                 # error text never contains our prompt or the brief.
                 log.warning("escalation failed for %s (%s): %s: %s", it.key,
                             config.ESCALATE_MODEL_ID, type(e).__name__, str(e)[:200])
+                _note(stats, it.key, "escalation_failed", type(e).__name__)
         # An error type only makes sense with FLAGGED; drop it for other verdicts.
         et = out.error_type if out.verdict == "FLAGGED" else None
         result = Judgement(out.verdict, et, out.support_quote, float(out.confidence), out.reason,
@@ -874,6 +907,7 @@ def judge_items(items: list[CitationItem], findings: dict[str, list[Finding]], d
         for idx in _claim_uses(it, item_findings):
             if min(deadline, started + config.JUDGE_TIMEOUT) - time.monotonic() <= config.PIN_RECHECK_MIN_SECONDS:
                 result = Judgement("CANNOT_VERIFY", None, None, 0.5, "use not judged in time")
+                _note(stats, it.key, f"use{idx}_no_time")
                 break
             use_prompt = build_prompt(dataclasses.replace(it, uses=[it.uses[idx - 1]]),
                                       [f for f in item_findings if f.use_index in (None, idx)], db, as_of)
@@ -884,12 +918,15 @@ def judge_items(items: list[CitationItem], findings: dict[str, list[Finding]], d
             except Exception as e:
                 log.warning("per-use judge failed for %s use %d: %s", it.key, idx, type(e).__name__)
                 result = Judgement("CANNOT_VERIFY", None, None, 0.5, "use not judged")
+                _note(stats, it.key, f"use{idx}_failed", type(e).__name__)
                 break
+            _answer(stats, it.key, f"use{idx}", u)
             use_et = u.error_type if u.verdict == "FLAGGED" else None
             one = Judgement(u.verdict, use_et, u.support_quote, float(u.confidence), u.reason,
                             getattr(u, "overruling_candidate", None) if use_et == "OVERRULED" else None)
             parts.append(one.verdict)
             result, check_prompt = _combine_uses(result, one, check_prompt, use_prompt)
+            _answer(stats, it.key, "combined", result)
         et = result.error_type if result.verdict == "FLAGGED" else None
         # A MISREPRESENTED_HOLDING flag stands only if a second, narrow call also finds the
         # ruling contradicts the brief. Code-backed flags (a dissent or concurrence quote) skip it.
@@ -901,6 +938,7 @@ def judge_items(items: list[CitationItem], findings: dict[str, list[Finding]], d
             # VERIFIED only if no other part of it abstained: an unsure use stays unsure.
             if result.verdict == "VERIFIED" and "CANNOT_VERIFY" in parts:
                 result = Judgement("CANNOT_VERIFY", None, None, 0.5, "holding check: CONSISTENT, a use abstained")
+                _note(stats, it.key, "mrh_verified_but_use_abstained")
         # A support passage elsewhere cannot establish that the pin lacks support.
         # Revisit the cited page within the same per-item time budget.
         remaining = min(deadline, started + config.JUDGE_TIMEOUT) - time.monotonic()
@@ -915,11 +953,16 @@ def judge_items(items: list[CitationItem], findings: dict[str, list[Finding]], d
                     stats["pin_rechecks"] = stats.get("pin_rechecks", 0) + 1
                 candidate = Judgement(pinned.verdict, None, pinned.support_quote,
                                       float(pinned.confidence), pinned.reason)
+                _answer(stats, it.key, "pin_recheck", pinned)
                 if (candidate.verdict == "VERIFIED" and candidate.confidence >= config.VERIFY_MIN_CONF
                         and not support_page_check(it, item_findings, candidate, db, require_support=True)):
                     result = candidate
             except Exception as e:
                 log.warning("pinpoint recheck failed for %s: %s", it.key, type(e).__name__)
+                _note(stats, it.key, "pin_recheck_failed", type(e).__name__)
+        # The item's answer after every step (no model label: it may come from either).
+        _note(stats, it.key, "judge_result", result.verdict,
+              result.error_type if result.verdict == "FLAGGED" else None, round(float(result.confidence), 2))
         return result
 
     ex = ThreadPoolExecutor(max_workers=config.JUDGE_MAX_WORKERS)
@@ -928,6 +971,7 @@ def judge_items(items: list[CitationItem], findings: dict[str, list[Finding]], d
         # Do not start new calls in the last 5 s before the deadline; None = use code verdict.
         if time.monotonic() > deadline - 5:
             result[it.key] = None
+            _note(stats, it.key, "not_started_deadline")
             continue
         futs[it.key] = ex.submit(run, it)
     for key, f in futs.items():
@@ -938,10 +982,12 @@ def judge_items(items: list[CitationItem], findings: dict[str, list[Finding]], d
         except FutTimeout:
             log.warning("judge timeout for %s", key)
             result[key] = None
+            _note(stats, key, "judge_timeout")
         except Exception as e:
             # Log only the error type: the message could contain brief text.
             log.warning("judge failed for %s: %s", key, type(e).__name__)
             result[key] = None
+            _note(stats, key, "judge_failed", type(e).__name__)
     # Do not wait for slow calls; cancel the ones that have not started.
     ex.shutdown(wait=False, cancel_futures=True)
     return result
@@ -969,6 +1015,25 @@ def force_decisions(items: list[CitationItem], findings: dict[str, list[Finding]
 
     leans = stats.get("mrh_lean_flags", {})
 
+    def ask(prompt: str, key: str):
+        """One forced call: the reply if it decides (VERIFIED or FLAGGED), else None."""
+        with _usage_lock:
+            stats["llm_calls"] = stats.get("llm_calls", 0) + 1
+            stats["forced_decisions"] = stats.get("forced_decisions", 0) + 1
+        try:
+            out, (ti, to) = _call_with_retry(prompt, model_id) if model_id else _call_with_retry(prompt)
+        except Exception as e:
+            log.warning("forced decision failed for %s: %s", key, type(e).__name__)
+            with _usage_lock:
+                stats["forced_failed"] = stats.get("forced_failed", 0) + 1
+            _note(stats, key, "forced_failed", type(e).__name__)
+            return None
+        with _usage_lock:
+            stats["input_tokens"] = stats.get("input_tokens", 0) + ti
+            stats["output_tokens"] = stats.get("output_tokens", 0) + to
+        _answer(stats, key, "forced", out, model_id)
+        return out if out.verdict in {"VERIFIED", "FLAGGED"} else None
+
     def one(it: CitationItem) -> Judgement | None:
         # The holding check leaned CONTRADICTS but under FLAG_MIN_CONF: that flag is the forced
         # answer, no new call. Golden brief 11 (326 F.3d 1176): the check said CONTRADICTS 0.55,
@@ -977,23 +1042,21 @@ def force_decisions(items: list[CitationItem], findings: dict[str, list[Finding]
         if lean and lean[0] and lean[1]:
             with _usage_lock:
                 stats["forced_from_lean"] = stats.get("forced_from_lean", 0) + 1
+            _note(stats, it.key, "forced_from_lean", lean[0])
             return Judgement("FLAGGED", lean[0], lean[1], max(lean[2], config.VERIFY_MIN_CONF),
                              "doomed brief: holding check leaned CONTRADICTS")
         prompt = build_prompt(it, findings.get(it.key, []), db, as_of, conclusion=True) + FORCE_NOTE
-        with _usage_lock:
-            stats["llm_calls"] = stats.get("llm_calls", 0) + 1
-            stats["forced_decisions"] = stats.get("forced_decisions", 0) + 1
-        try:
-            out, (ti, to) = _call_with_retry(prompt, model_id) if model_id else _call_with_retry(prompt)
-        except Exception as e:
-            log.warning("forced decision failed for %s: %s", it.key, type(e).__name__)
-            with _usage_lock:
-                stats["forced_failed"] = stats.get("forced_failed", 0) + 1
-            return None
-        with _usage_lock:
-            stats["input_tokens"] = stats.get("input_tokens", 0) + ti
-            stats["output_tokens"] = stats.get("output_tokens", 0) + to
-        if out.verdict not in {"VERIFIED", "FLAGGED"}:
+        out = None
+        # A reply that still abstains, or a failed call, is asked once more while a full
+        # call still fits (exam brief 31: 2 of 11 replays lost Landry to one dropped reply).
+        for attempt in range(config.FORCE_DECISION_TRIES):
+            if attempt and deadline - time.monotonic() <= config.JUDGE_TIMEOUT:
+                _note(stats, it.key, "forced_no_time_for_retry")
+                break
+            out = ask(prompt, it.key)
+            if out is not None:
+                break
+        if out is None:
             return None
         et = out.error_type if out.verdict == "FLAGGED" else None
         return Judgement(out.verdict, et, out.support_quote,
@@ -1005,9 +1068,12 @@ def force_decisions(items: list[CitationItem], findings: dict[str, list[Finding]
     futs = {it.key: ex.submit(one, it) for it in items}
     for key, f in futs.items():
         try:
-            j = f.result(timeout=max(0.0, min(config.JUDGE_TIMEOUT, deadline - time.monotonic())))
-        except Exception:
+            # Room for every try, never past the deadline (one() starts a retry only if it fits).
+            j = f.result(timeout=max(0.0, min(config.JUDGE_TIMEOUT * config.FORCE_DECISION_TRIES,
+                                              deadline - time.monotonic())))
+        except Exception as e:
             j = None
+            _note(stats, key, "forced_timeout" if isinstance(e, FutTimeout) else "forced_error", type(e).__name__)
         if j is not None:
             result[key] = j
     ex.shutdown(wait=False, cancel_futures=True)

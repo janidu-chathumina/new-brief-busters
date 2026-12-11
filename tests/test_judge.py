@@ -418,7 +418,12 @@ def test_confident_consistent_check_with_a_quote_gives_verified(tiny_db, monkeyp
                                   '{"decision":"CONSISTENT","support_quote":"%s","confidence":0.93,"reason":"r"}' % q)
     assert (ok.verdict, ok.error_type, ok.support_quote) == ("VERIFIED", None, q)
     assert list(stats["mrh_decisions"].values()) == [["CONSISTENT", 0.93]]
-    for reply in ('{"decision":"CONSISTENT","support_quote":"%s","confidence":0.8,"reason":"r"}' % q,
+    # 0.72: golden 2 (396 Dun. Rep. 3d 313) was a correct citation answered at 0.72-0.80.
+    assert _holding_flag_run(tiny_db, monkeypatch,
+                             '{"decision":"CONSISTENT","support_quote":"%s","confidence":0.72,"reason":"r"}' % q
+                             )[0].verdict == "VERIFIED"
+    for reply in ('{"decision":"CONSISTENT","support_quote":"%s","confidence":0.65,"reason":"r"}' % q,
+                  '{"decision":"CONSISTENT","support_quote":null,"confidence":0.95,"reason":"r"}',
                   '{"decision":"UNCLEAR","support_quote":"%s","confidence":0.95,"reason":"r"}' % q):
         assert _holding_flag_run(tiny_db, monkeypatch, reply)[0].verdict == "CANNOT_VERIFY"
 
@@ -615,6 +620,36 @@ def test_forced_decision_forbids_abstaining_and_lifts_the_threshold(monkeypatch)
     assert judge.force_decisions([it], {}, None, "2021-12-31", time.monotonic() + 30, {}) == {}
 
 
+def test_forced_decision_asks_once_more_after_an_abstain_or_a_failed_call(monkeypatch):
+    """The forced reply is the brief's last chance: a reply that still abstains, or a failed
+    call, is asked again once while a full call still fits before the deadline (exam brief 31
+    kept Landry as CANNOT_VERIFY in 2 of 11 replays when the one forced reply was dropped)."""
+    import time
+    from brief_auditor import judge
+    from brief_auditor.datatypes import CitationItem
+    monkeypatch.setattr(judge.config, "JUDGE_MODE", "real")
+    monkeypatch.setattr(judge, "build_prompt", lambda *a, **k: "prompt")
+    it = CitationItem("1 U.S. 1", [], {"text_status": "available", "text": "x"})
+    replies = ['{"verdict":"CANNOT_VERIFY","confidence":0.4}',
+               '{"verdict":"FLAGGED","error_type":"MISREPRESENTED_HOLDING","confidence":0.7}']
+
+    def fake(prompt, model_id=None):
+        r = replies.pop(0)
+        if r == "boom":
+            raise RuntimeError("throttled")
+        return judge.parse_judgement(r), (10, 2)
+    monkeypatch.setattr(judge, "_call_with_retry", fake)
+    stats = {}
+    out = judge.force_decisions([it], {}, None, "2021-12-31", time.monotonic() + 59, stats)
+    assert out[it.key].verdict == "FLAGGED" and stats["forced_decisions"] == 2
+    replies[:] = ["boom", '{"verdict":"VERIFIED","confidence":0.8}']
+    assert judge.force_decisions([it], {}, None, "2021-12-31", time.monotonic() + 59, {})[it.key].verdict == "VERIFIED"
+    # No time for a second full call: one try only.
+    replies[:] = ['{"verdict":"CANNOT_VERIFY","confidence":0.4}', '{"verdict":"VERIFIED","confidence":0.8}']
+    assert judge.force_decisions([it], {}, None, "2021-12-31", time.monotonic() + 20, {}) == {}
+    assert len(replies) == 1
+
+
 def test_a_case_cited_inside_another_cases_citing_parenthetical_is_marked():
     """Freytag in "Landry, 204 F.3d 1125 (citing Freytag, 501 U.S. 868)" is the outer case's
     authority, so its prompt says the brief's added limit is the outer citation's error
@@ -761,3 +796,22 @@ def test_code_backs_a_consistent_check_only_with_the_quote_in_the_majority(tiny_
     assert judge._code_backs_consistent(it, f, "A contract signed under economic duress is voidable, not void.", tiny_db)
     assert not judge._code_backs_consistent(it, f, "I would hold that acceptance of rent never waives a breach.", tiny_db)
     assert not judge._code_backs_consistent(it, f, "words that are not in the ruling at all", tiny_db)
+
+
+def test_the_decision_trail_records_each_forced_try(monkeypatch):
+    """stats["trail"] notes every forced call (model, verdict, confidence), so a dropped forced
+    reply shows in the exam logs instead of having to be replayed (exam brief 31)."""
+    import time
+    from brief_auditor import judge
+    from brief_auditor.datatypes import CitationItem
+    monkeypatch.setattr(judge.config, "JUDGE_MODE", "real")
+    monkeypatch.setattr(judge, "build_prompt", lambda *a, **k: "prompt")
+    replies = ['{"verdict":"CANNOT_VERIFY","confidence":0.4}',
+               '{"verdict":"FLAGGED","error_type":"MISREPRESENTED_HOLDING","confidence":0.7}']
+    monkeypatch.setattr(judge, "_call_with_retry", lambda p, m=None: (judge.parse_judgement(replies.pop(0)), (1, 1)))
+    it = CitationItem("1 U.S. 1", [], {"text_status": "available", "text": "x"})
+    stats = {}
+    judge.force_decisions([it], {}, None, "2021-12-31", time.monotonic() + 59, stats)
+    steps = stats["trail"]["1 U.S. 1"]
+    assert [s[0] for s in steps] == ["forced", "forced"]
+    assert steps[0][2:] == ["CANNOT_VERIFY", None, 0.4] and steps[1][2:4] == ["FLAGGED", "MISREPRESENTED_HOLDING"]
