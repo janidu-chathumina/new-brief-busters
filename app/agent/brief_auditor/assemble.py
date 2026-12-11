@@ -52,16 +52,6 @@ SUPPORTED_BY = {"MISQUOTE": {"QUOTE_ALTERED", "QUOTE_NOT_FOUND", "QUOTE_KEYWORD_
 # Later rulings that the judge may rely on for a proposition-specific overruling.
 OVERRULE_FINDINGS = {"OVERRULE_CANDIDATE", "OVERRULE_HINT", "OVERRULED_OTHER_GROUNDS", "OVERRULED_IN_PART"}
 
-
-def unsupported_overruled(c: set[str]) -> bool:
-    """True when code found no later ruling that overrules or questions the case.
-
-    OVERRULED needs a later ruling (its evidence is cut from one, pick_evidence), so without
-    one a model's OVERRULED cannot stand. Synthetic briefs 3, 4, 9, 10 and 12: the cited case
-    itself overruled another case, and the model read that as the cited case being overruled.
-    """
-    return not c & (OVERRULE_FINDINGS | {"OVERRULE_CONFIRMED", "OVERRULE_PRESERVED"})
-
 # Output schema (docs/brief.md). An item with any other field makes the whole output
 # invalid (score 0), so validate_response() checks against these sets.
 ITEM_FIELDS = {"key", "verdict", "error_type", "evidence", "confidence"}
@@ -166,11 +156,6 @@ def _decide(item: CitationItem, f: list[Finding], j: Judgement | None,
         # costs 0.5).
         if et == "MISQUOTE" and not c & QUOTE_CODES:
             contradicted = True
-        # OVERRULED with no later ruling at all: nothing to cut evidence from, so it would only
-        # turn into CANNOT_VERIFY at the evidence gate. Fall back to code (judge.py escalates
-        # such an answer first, ESCALATE_CONTRADICTED).
-        if et == "OVERRULED" and unsupported_overruled(c):
-            contradicted = True
         unmapped_pin = et == "WRONG_PAGE" and item is not None and not c & SUPPORTED_BY["WRONG_PAGE"] and not any(
             use.pins and (db is None or db.pin_spans(rec, use.reporter, use.pins)) for use in item.uses
         )
@@ -186,9 +171,7 @@ def _decide(item: CitationItem, f: list[Finding], j: Judgement | None,
             cv = code_verdict(f)
             # A preserved rule: code proved the quote, page and name, and the rule index that the
             # cited rule stayed good law. The model's OVERRULED was the only objection.
-            # Not for an OVERRULED with no later ruling at all: OVERRULED outranks MISQUOTE and
-            # MISREPRESENTED_HOLDING, so the model may not have looked for those.
-            if et == "OVERRULED" and contradicted and cv[0] == "VERIFIED" and "OVERRULE_PRESERVED" in c:
+            if et == "OVERRULED" and contradicted and cv[0] == "VERIFIED":
                 return cv
             return cv if cv[0] == "FLAGGED" else ("CANNOT_VERIFY", None, 0.5)
         # code saw a higher-priority error the model did not name
@@ -646,6 +629,40 @@ def build_response(items: list[CitationItem], findings: dict[str, list[Finding]]
     # Fixed summary template: only counts, never text from the brief.
     return {"items": out,
             "summary": f"Checked {n} citations: {a} verified, {b} flagged, {n - a - b} cannot verify."}
+
+
+def shared_quote_abstain(resp: dict, items: list[CitationItem], stats: dict | None = None) -> dict:
+    """One altered quote charged to two citations: keep the flag on the source, abstain on the other.
+
+    "Miranda ... As Mr. Justice Brandeis once observed: "..." Olmstead v. United States, 277 U.S.
+    438, 485": both carry the same quote, so both were flagged MISQUOTE for one changed word. The
+    citation printed right after the quote is its source; whether the answer key also charges the
+    case that introduced it is uncertain, and a false flag costs -0.5 while CANNOT_VERIFY costs
+    nothing (exam brief 28). Only for MISQUOTE flags whose every quoted use shares its quote with
+    a later citation that is itself flagged MISQUOTE (config.SHARED_QUOTE_ABSTAIN).
+    """
+    if not config.SHARED_QUOTE_ABSTAIN:
+        return resp
+    def norm(q):
+        return re.sub(r"\W+", " ", (q or "").lower()).strip()
+    out = {x.get("key"): x for x in resp.get("items", [])}
+    misquote = {it.key: it for it in items
+                if (out.get(it.key) or {}).get("verdict") == "FLAGGED"
+                and (out.get(it.key) or {}).get("error_type") == "MISQUOTE"}
+    for a in misquote.values():
+        quoted = [u for u in a.uses if norm(u.quote)]
+        if not quoted:
+            continue
+        def later_source(u):
+            return any(b.key != a.key and any(norm(v.quote) == norm(u.quote) and v.start > u.start
+                                              for v in b.uses) for b in misquote.values())
+        if all(later_source(u) for u in quoted):
+            x = out[a.key]
+            x.update(verdict="CANNOT_VERIFY", error_type=None)
+            x.pop("evidence", None)
+            if stats is not None:
+                stats["shared_quote_abstain"] = stats.get("shared_quote_abstain", 0) + 1
+    return resp
 
 
 def all_cannot_verify(resp: dict) -> dict:

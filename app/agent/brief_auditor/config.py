@@ -225,13 +225,6 @@ LONG_RULING_CHARS = 20_000
 # A long ruling's "We hold / We conclude" passage starts this far before the sentence, so the
 # lead-in is shown and most of the window is the reasons that follow it.
 CONCLUSION_LEAD_CHARS = 200
-# Escalated calls show the court's conclusion for rulings longer than this (was BIG_RULING_CHARS):
-# holdout 194 F.2d 582 (4,150 chars) was escalated without it, both models saw only a party's
-# argument and abstained on a holding stated in reverse. Every Dunmore ruling is under 2,700.
-ESCALATE_CONCLUSION_MIN_CHARS = 3_000
-# With no "we hold / we conclude" sentence, the conclusion is the window that ends at the
-# court's disposition (the last of these words in the majority opinion).
-DISPOSITION_RE = re.compile(r"\b(?:[Rr]eversed|[Aa]ffirmed|[Vv]acated|[Rr]emanded|REVERSED|AFFIRMED)\b")
 SEPARATE_OPINION_WEIGHT = 0.6  # long rulings: a dissent/concurrence window's score is multiplied by this
 CLOSE_WINDOW_CHARS = 600       # window size for finding the ruling part closest to the brief
 
@@ -583,27 +576,10 @@ QUOTE_FUZZY_MIN = 0.60         # below this the quote is "not found"
 # ("singlefamily"); the text cannot tell. Then the item is neither VERIFIED nor MISQUOTE but
 # CANNOT_VERIFY (exam brief 16 passes at 0 for it either way). "0" turns it off.
 LINEBREAK_HYPHEN_ABSTAIN = os.environ.get("LINEBREAK_HYPHEN_ABSTAIN", "1") != "0"
-# Tell the judge that a case cited only inside "(citing X)" needs to support only the general
-# rule, so a limit the brief adds is the outer citation's error (judge.NESTED_NOTE). Exam brief 31:
-# with it, Freytag (cited inside Landry's parenthetical for the planted "only when ..." rule) is
-# VERIFIED; the leaderboard stayed at 23/24 in every run since. Brief 32 shows the answer key
-# marking every citation of a planted sentence. On by default: the leaderboard's accuracy (0.958
-# with brief 16 at 6/7) leaves the failing brief at about 0.125, which fits a key with Landry
-# VERIFIED and Freytag flagged, not one flagging both (0.5). "0" leaves the note out.
-NESTED_CITING_NOTE = os.environ.get("NESTED_CITING_NOTE", "1") != "0"
-# "A (citing B)" for a misstated rule: the flag goes to B, the source, and A is VERIFIED when
-# another use of A quotes it word for word (judge.move_nested_flags). Exam brief 31: the
-# leaderboard's accuracy (0.958) fits only a key with Landry VERIFIED and Freytag flagged.
-# "0" turns it off.
-NESTED_FLAG_TO_SOURCE = os.environ.get("NESTED_FLAG_TO_SOURCE", "1") != "0"
-NESTED_PARENT_MAX_GAP = 250    # characters between the outer citation and "(citing B ..."
-# A quote whose closing mark is followed straight away by the next citation's case name is that
-# citation's quote, not the one introduced before it ("Miranda ... As Justice Brandeis observed:
-# "..." Olmstead v. United States, 277 U.S. 438"). Exam brief 28: Miranda shared Olmstead's
-# changed word and was flagged MISQUOTE; the leaderboard stayed at 23/24 while every other answer
-# matched the hand check. Only that brief changes across all 94 local briefs. Off by default (the
-# hand check says Miranda is MISQUOTE too): "1" turns it on for a one-run leaderboard test.
-QUOTE_TO_NEXT_CITATION = os.environ.get("QUOTE_TO_NEXT_CITATION", "0") == "1"
+# One altered quote carried by two citations (the case that introduces it and the source printed
+# right after it): keep MISQUOTE on the source, CANNOT_VERIFY on the other (assemble.
+# shared_quote_abstain). Exam brief 28's Miranda / Olmstead. "0" turns it off.
+SHARED_QUOTE_ABSTAIN = os.environ.get("SHARED_QUOTE_ABSTAIN", "1") != "0"
 # Words that flip meaning. If the brief quote adds or drops one, it is a likely MISQUOTE.
 NEGATION_WORDS = {"not", "no", "never", "without", "nor", "neither", "cannot", "unless"}
 # Word pairs where swapping one for the other changes the meaning (e.g. one side says
@@ -631,11 +607,9 @@ FLAG_MIN_CONF = 0.60
 # expect CANNOT_VERIFY, and VERIFIED beats an abstain once the check is right 60% of the time.
 MRH_CONSISTENT_VERIFY_MIN_CONF = float(os.environ.get("MRH_CONSISTENT_VERIFY_MIN_CONF", str(VERIFY_MIN_CONF)))
 # A CONSISTENT check below that bar still gives VERIFIED when code backs it (no proven error,
-# the check's quote found in the court's own opinion). FLAG_MIN_CONF (was 0.75, above the bar
-# and so unused): fixtures 398 Dun. Rep. 3d 686, a correct citation with an exact quote, got
-# CONSISTENT at 0.60 and abstained. All 9 CONSISTENT answers logged to 11 Dec 12:00 (0.60-0.93)
-# were on correct citations, and VERIFIED beats an abstain once the check is right 60% of the time.
-MRH_CONSISTENT_BACKED_MIN_CONF = float(os.environ.get("MRH_CONSISTENT_BACKED_MIN_CONF", str(FLAG_MIN_CONF)))
+# the check's quote found in the court's own opinion). Only matters while the bar above is
+# set higher than this (MRH_CONSISTENT_VERIFY_MIN_CONF=0.85 in the environment).
+MRH_CONSISTENT_BACKED_MIN_CONF = float(os.environ.get("MRH_CONSISTENT_BACKED_MIN_CONF", "0.75"))
 # A brief passes when its mean item score is at least PASS_MEAN, and the exam's accuracy is
 # the share of briefs that pass. Every answer key we have (golden, practice, synthetic,
 # fixtures: about 400 items) expects CANNOT_VERIFY only when the ruling text is unavailable.

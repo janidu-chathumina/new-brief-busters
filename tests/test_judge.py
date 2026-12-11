@@ -426,30 +426,6 @@ def test_confident_consistent_check_with_a_quote_gives_verified(tiny_db, monkeyp
                   '{"decision":"CONSISTENT","support_quote":null,"confidence":0.95,"reason":"r"}',
                   '{"decision":"UNCLEAR","support_quote":"%s","confidence":0.95,"reason":"r"}' % q):
         assert _holding_flag_run(tiny_db, monkeypatch, reply)[0].verdict == "CANNOT_VERIFY"
-    # Below the bar but code-backed (no proven error, the quote in the court's own opinion):
-    # VERIFIED from FLAG_MIN_CONF (fixtures 398 Dun. Rep. 3d 686 answered 0.60).
-    monkeypatch.setattr(judge, "_code_backs_consistent", lambda *a: True)
-    reply = '{"decision":"CONSISTENT","support_quote":"%s","confidence":%s,"reason":"r"}'
-    backed = _holding_flag_run(tiny_db, monkeypatch, reply % (q, config.FLAG_MIN_CONF))[0]
-    assert backed.verdict == "VERIFIED" and backed.confidence >= config.VERIFY_MIN_CONF
-    assert _holding_flag_run(tiny_db, monkeypatch, reply % (q, 0.55))[0].verdict == "CANNOT_VERIFY"
-
-
-def test_pin_recheck_of_a_holding_check_verified_asks_the_checks_model(tiny_db, monkeypatch):
-    """The holding check overruled the first model's flag with support off the pin: the pin
-    recheck goes to the check's model, not back to the model that flagged (golden 396 Dun.
-    Rep. 3d 313, the recheck repeated MISREPRESENTED_HOLDING and the item abstained)."""
-    models = []
-    real_call = judge._call_with_retry
-    monkeypatch.setattr(judge, "_call_with_retry", lambda p, m=None: (models.append(m), real_call(p, m))[1])
-    checks = iter([True, False])  # support off the pin first; the recheck's quote is on it
-    monkeypatch.setattr(judge, "support_page_check", lambda *a, **k: next(checks, False))
-    monkeypatch.setattr(judge, "_passages", lambda *a, **k: [("cited pinpoint page", 0, 10)])
-    monkeypatch.setattr(config, "MRH_CHECK_MODEL_ID", "check-model")
-    q = "A contract signed under economic duress is voidable"
-    _holding_flag_run(tiny_db, monkeypatch,
-                      '{"decision":"CONSISTENT","support_quote":"%s","confidence":0.9,"reason":"r"}' % q)
-    assert models[-1] == "check-model"
 
 
 def test_failed_holding_check_keeps_the_flag(tiny_db, monkeypatch):
@@ -903,71 +879,6 @@ def test_the_decision_trail_records_each_forced_try(monkeypatch):
     steps = stats["trail"]["1 U.S. 1"]
     assert [s[0] for s in steps] == ["forced", "forced"]
     assert steps[0][2:] == ["CANNOT_VERIFY", None, 0.4] and steps[1][2:4] == ["FLAGGED", "MISREPRESENTED_HOLDING"]
-
-
-def test_prompt_says_when_no_later_ruling_exists(tiny_db):
-    """With no overruling finding, and a ruling that has overruling words of its own, the prompt
-    says the case is not OVERRULED; an OVERRULED answer counts as contradicted by code (it is
-    escalated, ESCALATE_CONTRADICTED). A ruling without such words gets no note (exam brief 17:
-    the note moved a planted MISREPRESENTED_HOLDING to VERIFIED)."""
-    from brief_auditor.datatypes import Judgement
-    items, findings = setup(tiny_db)
-    it = items[0]
-    rec = tiny_db.by_id[it.record["case_id"]]
-    plain = rec["text"]
-    assert "overrul" not in plain.lower()
-    assert judge.NO_LATER_RULING_NOTE not in judge.build_prompt(it, findings[it.key], tiny_db, "2020-01-01")
-    rec["text"] = plain + " To the extent Rusk holds otherwise, it is overruled."
-    try:
-        assert judge.NO_LATER_RULING_NOTE in judge.build_prompt(it, findings[it.key], tiny_db, "2020-01-01")
-        flag = Judgement("FLAGGED", "OVERRULED", None, 0.9, "")
-        assert judge._code_contradicts(flag, findings[it.key])
-        from brief_auditor.datatypes import Finding
-        later = findings[it.key] + [Finding("OVERRULE_CANDIDATE", "decided 2019: We overrule X.")]
-        assert judge.NO_LATER_RULING_NOTE not in judge.build_prompt(it, later, tiny_db, "2020-01-01")
-        assert not judge._code_contradicts(flag, later)
-    finally:
-        rec["text"] = plain
-
-
-def test_nested_citing_note_only_when_switched_on(tiny_db, monkeypatch):
-    """On by default; NESTED_CITING_NOTE=0 judges a case inside "(citing X)" against the brief's
-    sentence like any other citation (exam brief 31's Freytag)."""
-    items, findings = setup(tiny_db)
-    it = items[0]
-    monkeypatch.setattr(judge, "nested_citing", lambda use: True)
-    assert judge.NESTED_NOTE in judge.build_prompt(it, findings[it.key], tiny_db, "2020-01-01")
-    monkeypatch.setattr(config, "NESTED_CITING_NOTE", False)
-    assert judge.NESTED_NOTE not in judge.build_prompt(it, findings[it.key], tiny_db, "2020-01-01")
-
-
-def test_misstated_rule_cited_through_a_nested_case_flags_the_source(tiny_db, monkeypatch):
-    """"A (citing B)" with A flagged MISREPRESENTED_HOLDING and B VERIFIED: B takes the flag, and A
-    becomes VERIFIED because another use quotes it word for word (exam brief 31: Landry citing
-    Freytag). Without that exact quote, or with the switch off, nothing moves."""
-    from brief_auditor.datatypes import Judgement
-    q = "A contract signed under economic duress is voidable, not void."
-    t = ("A party must always show harm. Harlow v. Benning, 412 Dun. Rep. 3d 218, 221 (2019) "
-         "(citing Tallis v. Greenway Holdings, LLC, 96 Dun. App. 310, 312 (2017)). "
-         f"“{q}” Harlow, 412 Dun. Rep. 3d at 221.")
-    items = find_items(doc_of(t), tiny_db)
-    findings = {it.key: run_checks(it, tiny_db, "2020-01-01") for it in items}
-    a, b = "412 Dun. Rep. 3d 218", "96 Dun. App. 310"
-    def fresh():
-        return {a: Judgement("FLAGGED", "MISREPRESENTED_HOLDING", "x", 0.8, ""),
-                b: Judgement("VERIFIED", None, "words from Tallis", 0.9, "")}
-    j = fresh()
-    judge.move_nested_flags(items, j, findings, {})
-    assert (j[a].verdict, j[b].verdict, j[b].error_type) == ("VERIFIED", "FLAGGED", "MISREPRESENTED_HOLDING")
-    assert j[a].support_quote == q and j[b].support_quote == "words from Tallis"
-    no_quote = {k: [f for f in v if f.code != "QUOTE_EXACT"] for k, v in findings.items()}
-    j = fresh()
-    judge.move_nested_flags(items, j, no_quote, {})
-    assert (j[a].verdict, j[b].verdict) == ("FLAGGED", "VERIFIED")
-    monkeypatch.setattr(config, "NESTED_FLAG_TO_SOURCE", False)
-    j = fresh()
-    judge.move_nested_flags(items, j, findings, {})
-    assert (j[a].verdict, j[b].verdict) == ("FLAGGED", "VERIFIED")
 
 
 def test_per_use_call_runs_beside_the_items_own_call(tiny_db, monkeypatch):

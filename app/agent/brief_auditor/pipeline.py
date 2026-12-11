@@ -23,7 +23,8 @@ from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlsplit
 
 from . import config, security
-from .assemble import abstain, all_cannot_verify, build_response, support_page_check, validate_response
+from .assemble import (abstain, all_cannot_verify, build_response, shared_quote_abstain, support_page_check,
+                       validate_response)
 from .casedb import get_db
 from .checks import codes, run_checks
 from .citations import find_items
@@ -31,7 +32,7 @@ from .datatypes import Finding
 from .extract import extract_brief
 from .fetch import fetch_brief
 from .gateway import lookup_citations
-from .judge import force_decisions, judge_items, move_nested_flags
+from .judge import force_decisions, judge_items
 
 log = logging.getLogger("brief_auditor")
 
@@ -276,7 +277,6 @@ def audit_with_stats(request: dict) -> tuple[dict, dict]:
             check_all(changed)
             judgements.update(judge_items(changed, findings, db, as_of, deadline, stats))
         stage("gateway", s)
-        move_nested_flags(items, judgements, findings, stats)
         # Per item, for the exam logs: the code finding codes and the judge's own verdict
         # (before the verdict rules). Codes and labels only, no brief or ruling text.
         # Why: the logs then show WHY an item ended CANNOT_VERIFY (a code fact that
@@ -328,8 +328,6 @@ def audit_with_stats(request: dict) -> tuple[dict, dict]:
             forced = force_decisions(doomed, findings, db, as_of, force_end, stats)
             if forced:
                 judgements.update(forced)
-                # A forced flag can complete an "A (citing B)" pair (exam brief 31's Landry).
-                move_nested_flags(items, judgements, findings, stats)
                 for k, j in forced.items():  # labels only, for the exam logs
                     stats.get("diag", {}).get(k, {})["forced"] = [j.verdict, j.error_type]
                 cv_diagnostics = {}
@@ -340,6 +338,7 @@ def audit_with_stats(request: dict) -> tuple[dict, dict]:
         # that way. Computed from the response build_response() just returned, before the
         # shape-validation fallback below (which is rare and would otherwise turn unrelated
         # VERIFIED/FLAGGED items into CANNOT_VERIFY too, muddying the breakdown).
+        resp = shared_quote_abstain(resp, items, stats)
         stats["cannot_verify_breakdown"] = _cannot_verify_breakdown(resp, findings, items, cv_diagnostics)
         # Per item, for the exam logs: the final answer and the judge's step-by-step trail
         # (judge._note: models, verdicts, confidences, failures; labels only, no brief text).
