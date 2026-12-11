@@ -546,7 +546,9 @@ FLAG_MIN_CONF = 0.60
 # A MISREPRESENTED_HOLDING flag the holding check rejects becomes VERIFIED (not an abstain)
 # when the check says CONSISTENT at this confidence or more, with a quoted ruling phrase.
 # Golden 11 Dec: all 3 rejected flags on correct citations were expected VERIFIED. 1.01 turns it off.
-MRH_CONSISTENT_VERIFY_MIN_CONF = float(os.environ.get("MRH_CONSISTENT_VERIFY_MIN_CONF", "0.90"))
+# 0.85: in every exam log up to 11 Dec 09:33 the only CONSISTENT answer in [0.85, 0.90) was exam
+# brief 28, 347 U.S. 260 (0.88), an abstain on a ruling with text (see OUTLINE_ESCALATION).
+MRH_CONSISTENT_VERIFY_MIN_CONF = float(os.environ.get("MRH_CONSISTENT_VERIFY_MIN_CONF", "0.85"))
 # A CONSISTENT check below that bar still gives VERIFIED when code backs it (no proven error,
 # the check's quote found in the court's own opinion).
 MRH_CONSISTENT_BACKED_MIN_CONF = float(os.environ.get("MRH_CONSISTENT_BACKED_MIN_CONF", "0.75"))

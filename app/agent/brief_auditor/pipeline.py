@@ -423,7 +423,8 @@ def audit(request: dict) -> dict:
     if config.LOG_EXCHANGES:
         try:
             summary = {k: stats.get(k) for k in (
-                "total", "items", "llm_calls", "judge_reply_failures", "gateway", "gateway_calls",
+                "total", "items", "llm_calls", "input_tokens", "output_tokens", "judge_reply_failures",
+                "gateway", "gateway_calls",
                 "gateway_error", "ocr_pages", "page_words", "warnings", "error", "security", "stages", "diag",
                 "cannot_verify_breakdown", "escalations", "mrh_checks", "mrh_dropped", "per_use_checks",
                 "pin_rechecks", "code_decided", "forced_decisions", "mrh_decisions", "forced_failed", "forced_from_lean"
