@@ -437,7 +437,7 @@ def build_prompt(item: CitationItem, findings: list[Finding], db: CaseDB, as_of:
         ruling_text = later["text"][start:end]
         lines.append(f'<later_ruling candidate="{number}" decided="{later["date_filed"]}">'
                      f'{ruling_text}</later_ruling>')
-    if unsupported_overruled(codes(findings)):
+    if unsupported_overruled(codes(findings)) and _ruling_overrules_something(rec):
         lines.append(NO_LATER_RULING_NOTE)
     if pin_only:
         lines.append("PINPOINT RECHECK: Decide whether the cited page supports the brief's proposition. "
@@ -490,6 +490,17 @@ def _answer(stats: dict, key: str, step: str, out, model_id: str | None = None) 
 NO_LATER_RULING_NOTE = ("LATER RULINGS: none in the database overrule or question this case, so it is not "
                         "OVERRULED. Words such as \"it is overruled\" inside this RULING are this court "
                         "overruling a different, earlier case.")
+
+
+def _ruling_overrules_something(rec: dict) -> bool:
+    """True when the cited ruling itself has overruling words (config.OVERRULE_PHRASES).
+
+    The note only helps there: it stops the model reading "it is overruled" in the ruling as the
+    case being overruled. On a ruling without such words it only pushes the first answer to
+    VERIFIED (exam brief 17, 405 Dun. Rep. 3d 91: FLAGGED in every run before, VERIFIED with it).
+    """
+    low = (rec.get("text") or "").lower()
+    return any(p in low for p in config.OVERRULE_PHRASES)
 
 
 _ERROR_TYPES = frozenset({"WRONG_NAME", "WRONG_PAGE", "MISQUOTE", "MISREPRESENTED_HOLDING", "OVERRULED"})

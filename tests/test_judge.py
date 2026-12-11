@@ -906,18 +906,28 @@ def test_the_decision_trail_records_each_forced_try(monkeypatch):
 
 
 def test_prompt_says_when_no_later_ruling_exists(tiny_db):
-    """With no overruling finding the prompt says the case is not OVERRULED, and an OVERRULED
-    answer counts as contradicted by code (it is escalated, ESCALATE_CONTRADICTED)."""
+    """With no overruling finding, and a ruling that has overruling words of its own, the prompt
+    says the case is not OVERRULED; an OVERRULED answer counts as contradicted by code (it is
+    escalated, ESCALATE_CONTRADICTED). A ruling without such words gets no note (exam brief 17:
+    the note moved a planted MISREPRESENTED_HOLDING to VERIFIED)."""
     from brief_auditor.datatypes import Judgement
     items, findings = setup(tiny_db)
     it = items[0]
-    assert judge.NO_LATER_RULING_NOTE in judge.build_prompt(it, findings[it.key], tiny_db, "2020-01-01")
-    flag = Judgement("FLAGGED", "OVERRULED", None, 0.9, "")
-    assert judge._code_contradicts(flag, findings[it.key])
-    from brief_auditor.datatypes import Finding
-    later = findings[it.key] + [Finding("OVERRULE_CANDIDATE", "decided 2019: We overrule X.")]
-    assert judge.NO_LATER_RULING_NOTE not in judge.build_prompt(it, later, tiny_db, "2020-01-01")
-    assert not judge._code_contradicts(flag, later)
+    rec = tiny_db.by_id[it.record["case_id"]]
+    plain = rec["text"]
+    assert "overrul" not in plain.lower()
+    assert judge.NO_LATER_RULING_NOTE not in judge.build_prompt(it, findings[it.key], tiny_db, "2020-01-01")
+    rec["text"] = plain + " To the extent Rusk holds otherwise, it is overruled."
+    try:
+        assert judge.NO_LATER_RULING_NOTE in judge.build_prompt(it, findings[it.key], tiny_db, "2020-01-01")
+        flag = Judgement("FLAGGED", "OVERRULED", None, 0.9, "")
+        assert judge._code_contradicts(flag, findings[it.key])
+        from brief_auditor.datatypes import Finding
+        later = findings[it.key] + [Finding("OVERRULE_CANDIDATE", "decided 2019: We overrule X.")]
+        assert judge.NO_LATER_RULING_NOTE not in judge.build_prompt(it, later, tiny_db, "2020-01-01")
+        assert not judge._code_contradicts(flag, later)
+    finally:
+        rec["text"] = plain
 
 
 def test_nested_citing_note_only_when_switched_on(tiny_db, monkeypatch):
