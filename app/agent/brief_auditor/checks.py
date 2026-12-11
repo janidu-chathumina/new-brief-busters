@@ -683,6 +683,12 @@ def run_checks(item: CitationItem, db: CaseDB, as_of: str) -> list[Finding]:
         parts = _scope_sentences(later[c["sentence_end"]:c.get("scope_end", c["sentence_end"])].strip())
         point = " ".join(x for x in parts if not config.LEFT_IN_FORCE_RE.search(x))
         left = " ".join(x for x in parts if config.LEFT_IN_FORCE_RE.search(x))
+        # An index built before the scope fields has no scope_end: the rule index's displaced and
+        # preserved rules still say which point fell and which stayed. Without them the judge saw
+        # only "We overrule X, on the point addressed here." and flagged OVERRULED on a brief that
+        # relies on the rule left in force (fixtures briefs 7, 11, 14).
+        point = point or " ".join(r["text"] for r in c.get("displaced_rules", []))
+        left = left or " ".join(r["text"] for r in c.get("preserved_rules", []))
         rule_matches = [overruling.matching_rule(c, [u.quote or u.proposition or u.context]) for u in item.uses]
         # Code confirms a partial overruling only when the rule index says the brief's rule was
         # displaced. A brief that shares the overruled point's words is a candidate for the judge:

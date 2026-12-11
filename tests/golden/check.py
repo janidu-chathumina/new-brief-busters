@@ -11,7 +11,7 @@ import sys
 from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parent
-SETS = {"local": ROOT / "local", "real": ROOT / "real"}
+SETS = {"local": ROOT / "local", "real": ROOT / "real", "holdout": ROOT / "holdout"}
 REAL_PDFS = ROOT.parents[1] / "real-tests"
 DATABASE = ROOT.parents[1] / "practice/brief-auditor/case-database/cases.jsonl"
 JOB_FIELDS = {"task", "request_id", "brief_url", "brief_format", "as_of"}

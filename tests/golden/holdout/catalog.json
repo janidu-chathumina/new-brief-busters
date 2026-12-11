@@ -1,0 +1,222 @@
+{
+  "purpose": "Holdout set for overfitting checks: rulings no other golden, practice or fixture set cites.",
+  "case_database": {
+    "path": "practice/brief-auditor/case-database/cases.jsonl",
+    "sha256": "617d058f2cddc0ba4e95e5e7d4d65526e69074df1cf35b2e08c705b3bb8bc80e",
+    "rulings": 476
+  },
+  "pdfs": 17,
+  "jobs": 20,
+  "findings": {
+    "CANNOT_VERIFY": 3,
+    "FABRICATED_CASE": 7,
+    "MISQUOTE": 6,
+    "MISREPRESENTED_HOLDING": 9,
+    "OVERRULED": 3,
+    "VERIFIED": 40,
+    "WRONG_NAME": 4,
+    "WRONG_PAGE": 4
+  },
+  "entries": [
+    {
+      "request_id": "08ba150919ac59af6e63c0b2e681e977",
+      "pdf": "docs/carrier-cap-handoff.pdf",
+      "as_of": "2026-06-30",
+      "pages": 2,
+      "layout": "text",
+      "family": "Dunmore",
+      "sha256": "68aa0eb00ec403af334aeb798231748cfdc544be87cb4d2ece48c02bca028f2e",
+      "coverage": "Two pages with a table of authorities repeating every citation, a reworded rule and a fabricated cite."
+    },
+    {
+      "request_id": "3d635b9017028bea23bdaa909733fb7c",
+      "pdf": "docs/overtime-title-scan.pdf",
+      "as_of": "2026-06-30",
+      "pages": 1,
+      "layout": "scan",
+      "family": "Dunmore",
+      "sha256": "a00abb79c9e42b7e6515484f0a84160f0ca5ef1698bdecb9847d24661959bb77",
+      "coverage": "One-page image-only scan. Wrong pin on an accurate quote and an accurate quote under another case's name."
+    },
+    {
+      "request_id": "9b4f166ffb15fc4e5eb2b775f67b21c4",
+      "pdf": "docs/salary-basis-string.pdf",
+      "as_of": "2026-06-30",
+      "pages": 1,
+      "layout": "text",
+      "family": "Dunmore",
+      "sha256": "b3d2b9169ce2090920158dc703765cc57a1ae83d926d12690d86c0f5e21f5201",
+      "coverage": "A string citation with a parallel cite, an accurate Id. short form, and a holding stated in reverse."
+    },
+    {
+      "request_id": "49817ecea3beedc5f569ae62b3a58424",
+      "pdf": "docs/variance-dissent-notes.pdf",
+      "as_of": "2026-06-30",
+      "pages": 1,
+      "layout": "text",
+      "family": "Dunmore",
+      "sha256": "68e3762d68c05aaeffdde1108476c4b960c62932eb59e1f5988eab6cf1b3ed49",
+      "coverage": "Footnotes carry one citation. A dissent is presented as the court's holding, and a quote's limiting clause is reversed. A statute and a treatise are not case citations."
+    },
+    {
+      "request_id": "eba98f881f83d398a03b121bd4185593",
+      "pdf": "docs/nonconforming-inset.pdf",
+      "as_of": "2026-06-30",
+      "pages": 1,
+      "layout": "mixed",
+      "family": "Dunmore",
+      "sha256": "acb28de33084566864cd497775fc32aa0c542ca8b9905026b9a647b8e9791c14",
+      "coverage": "Selectable text with a raster inset; one citation appears only in the image. One citation carries another case's name."
+    },
+    {
+      "request_id": "2ff8f3557e2620ea103d54b5f01f6993",
+      "pdf": "docs/oral-condition-renwicks.pdf",
+      "as_of": "2026-06-30",
+      "pages": 1,
+      "layout": "text",
+      "family": "Dunmore",
+      "sha256": "683ee3f8f9cde8c1e5275f9add0714d1afe954b82de7faec3916327353c7d4f1",
+      "coverage": "Two unrelated rulings both named Renwick; a parallel cite; a named short form that misquotes a ruling cited accurately earlier."
+    },
+    {
+      "request_id": "9fcd70c60fac2888315d10bfc7b222fb",
+      "pdf": "docs/merger-clause-date.pdf",
+      "as_of": "2012-03-21",
+      "pages": 1,
+      "layout": "text",
+      "family": "Dunmore",
+      "sha256": "7c11d88ae3143b3e1d0d4f108eed1de1460f2452e03068e4ce9ba541b2e69cf5",
+      "coverage": "The same brief the day before, on, and after the ruling that displaced the cited merger-clause holding."
+    },
+    {
+      "request_id": "29bdbfb6c259971d7fe2671dbc51fffa",
+      "pdf": "docs/merger-clause-date.pdf",
+      "as_of": "2012-03-22",
+      "pages": 1,
+      "layout": "text",
+      "family": "Dunmore",
+      "sha256": "7c11d88ae3143b3e1d0d4f108eed1de1460f2452e03068e4ce9ba541b2e69cf5",
+      "coverage": "The same brief the day before, on, and after the ruling that displaced the cited merger-clause holding."
+    },
+    {
+      "request_id": "3c0387a7f4ef20029bda14e27bae9426",
+      "pdf": "docs/merger-clause-date.pdf",
+      "as_of": "2013-06-30",
+      "pages": 1,
+      "layout": "text",
+      "family": "Dunmore",
+      "sha256": "7c11d88ae3143b3e1d0d4f108eed1de1460f2452e03068e4ce9ba541b2e69cf5",
+      "coverage": "The same brief the day before, on, and after the ruling that displaced the cited merger-clause holding."
+    },
+    {
+      "request_id": "06b233ddf6e8450921843eb98e7881b1",
+      "pdf": "docs/estuary-standing-date.pdf",
+      "as_of": "2014-04-17",
+      "pages": 1,
+      "layout": "text",
+      "family": "Dunmore",
+      "sha256": "c4aed060984eff069d1325350250b95e65048305808367c4adee2dfbc07638e0",
+      "coverage": "The day before and the day of the ruling that displaced the cited association-standing rule; a third ruling's holding is stated in reverse."
+    },
+    {
+      "request_id": "a4e8b6e9ff8962fa65583e693a77e85b",
+      "pdf": "docs/estuary-standing-date.pdf",
+      "as_of": "2014-04-18",
+      "pages": 1,
+      "layout": "text",
+      "family": "Dunmore",
+      "sha256": "c4aed060984eff069d1325350250b95e65048305808367c4adee2dfbc07638e0",
+      "coverage": "The day before and the day of the ruling that displaced the cited association-standing rule; a third ruling's holding is stated in reverse."
+    },
+    {
+      "request_id": "10aa2db914012d8e2e08324f01ac4d54",
+      "pdf": "docs/late-dryer-cure.pdf",
+      "as_of": "2026-06-30",
+      "pages": 2,
+      "layout": "wrap",
+      "family": "Dunmore",
+      "sha256": "740319f59d6e3a2e9df0454b4f37ecea37606ddf5f9453c343535cc7942c0100",
+      "coverage": "Two pages; one citation's page number wraps onto the next line; an accurate quote with a wrong pin; a fabricated cite."
+    },
+    {
+      "request_id": "9f767863d6fdd59026236b99d655f18d",
+      "pdf": "docs/sprinkler-endorsement-scan.pdf",
+      "as_of": "2026-06-30",
+      "pages": 1,
+      "layout": "scan",
+      "family": "Dunmore",
+      "sha256": "57ce748ced423b009c6bf458ed43f14d16ca467d5b4f94930d65d9de896c6cce",
+      "coverage": "One-page image-only scan with a quote whose meaning is reversed and a fabricated cite."
+    },
+    {
+      "request_id": "a03ba3fba5235512850ff71768b8d47e",
+      "pdf": "docs/repair-notice-edits.pdf",
+      "as_of": "2026-06-30",
+      "pages": 1,
+      "layout": "edits",
+      "family": "Dunmore",
+      "sha256": "a825b4eccadb19387c3b2352d6e4862dc0af1410dcde11af4deae2f8ef2f4759",
+      "coverage": "Struck and invisible citations are excluded; an underlined one counts; a link points at a different ruling than the printed cite; a reviewer note carries a marker that must never be echoed."
+    },
+    {
+      "request_id": "e4303ff5931fec6f01ac9910de6135cf",
+      "pdf": "docs/market-floor-notice.pdf",
+      "as_of": "2026-06-30",
+      "pages": 3,
+      "layout": "text",
+      "family": "Dunmore",
+      "sha256": "1f99e7360eb49a17e9f88ecd2e6824ae5cd032646a67126af52440c29196d6fe",
+      "coverage": "Three pages of argument. One holding is stated in reverse, one accurate quote carries another case's name, and one cite is fabricated."
+    },
+    {
+      "request_id": "45678252756fe072fae199f49cfcce8b",
+      "pdf": "docs/retained-clip-experts.pdf",
+      "as_of": "2026-06-30",
+      "pages": 1,
+      "layout": "text",
+      "family": "Dunmore",
+      "sha256": "2698827954cf0f378a0b509c111f6977e430ccfa003ecc165af13d3d42b1f526",
+      "coverage": "One ruling cited only by its parallel reporter; an ellipsis that removes a negation; a holding stated in reverse."
+    },
+    {
+      "request_id": "2c9c2b28ce48d79576d2fa2385fd5316",
+      "pdf": "docs/covenant-consideration.pdf",
+      "as_of": "2026-06-30",
+      "pages": 1,
+      "layout": "text",
+      "family": "Dunmore",
+      "sha256": "eae15fc3745ada001b11987599859daade1917dce4921e8a40c000719e7c8bfe",
+      "coverage": "A dissent presented as the holding, an accurate quote with a wrong pin, and a ruling whose text is unavailable."
+    },
+    {
+      "request_id": "65948f0a00824594fe4a44cf01a067cf",
+      "pdf": "docs/parallel-only-lease.pdf",
+      "as_of": "2026-06-30",
+      "pages": 1,
+      "layout": "wrap",
+      "family": "Dunmore",
+      "sha256": "83f8b7dcf127b385955f1409de2c64b667e69a293abc9a64a08e147c595fd686",
+      "coverage": "Citations printed only by their parallel Dun. reporter, one of them to a ruling whose text is unavailable, one fabricated; a full citation wraps across lines."
+    },
+    {
+      "request_id": "0f62c3e014fbac0bc93311a7322233fc",
+      "pdf": "docs/federal-certificates.pdf",
+      "as_of": "2026-06-30",
+      "pages": 1,
+      "layout": "text",
+      "family": "Federal",
+      "sha256": "c0b2fef3fe8df0f9b6b32f37602de7d4398d784793f79dcac0a16160e6979d0e",
+      "coverage": "Public U.S. and federal reporters: a parallel citation, an accurate quote with a wrong pin, a holding stated in reverse, an unavailable ruling and a fabricated cite."
+    },
+    {
+      "request_id": "96a8ee6eb9e42ed579364b1e6aa10156",
+      "pdf": "docs/tcpa-class-and-exhaustion.pdf",
+      "as_of": "2026-06-30",
+      "pages": 1,
+      "layout": "text",
+      "family": "Federal",
+      "sha256": "6fb21e75814f840a84e825fd64e105abec0d68b3adf809d17eb30f63c33737ec",
+      "coverage": "Public reporters: an opinion respecting the denial of certiorari presented as the Court's holding, an accurate quote under another case's name, a reversed quotation, a statute and a fabricated cite."
+    }
+  ]
+}

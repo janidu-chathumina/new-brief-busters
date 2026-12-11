@@ -513,3 +513,14 @@ def test_a_missing_quote_in_another_use_still_supports_a_model_misquote():
     f = [Finding("NAME_MATCH", ""), Finding("PAGE_OK", ""), Finding("QUOTE_EXACT", ""), Finding("QUOTE_NOT_FOUND", "")]
     assert decide(it, f, Judgement("FLAGGED", "MISQUOTE", None, 0.95, ""))[:2] == ("FLAGGED", "MISQUOTE")
     assert decide(it, f, Judgement("VERIFIED", None, None, 0.95, ""))[0] == "VERIFIED"
+
+
+def test_model_overruled_on_a_preserved_rule_gives_code_verified(tiny_db):
+    """The rule index found the brief's rule left in force and code proved quote, page and name:
+    a model OVERRULED is contradicted and code's VERIFIED stands (fixtures briefs 7, 11, 14)."""
+    doc, item, f = _quoted_item(tiny_db, GOOD_QUOTE)
+    f = f + [Finding("OVERRULE_PRESERVED", "decided 2025: We overrule X, on the point addressed here.")]
+    j = Judgement("FLAGGED", "OVERRULED", None, 0.98, "")
+    assert decide(item, f, j, db=tiny_db)[0] == "VERIFIED"
+    f2 = f + [Finding("OVERRULE_CANDIDATE", "decided 2025: We overrule X.")]
+    assert decide(item, f2, j, db=tiny_db)[:2] == ("FLAGGED", "OVERRULED")
