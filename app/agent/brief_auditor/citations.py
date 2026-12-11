@@ -338,18 +338,11 @@ def _quote_forward(text: str, after_pins: int, limit: int) -> tuple[str, int] | 
     # "“...” Rossotti, 326 F.3d at 1312.": the short form right after the quote owns it.
     if _SHORT_AFTER_RE.match(text, close.end()):
         return None
-    if limit < len(text):
+    if re.search(r"[.;]\s", text[after_pins:m.end()]) and limit < len(text):
         gap = text[close.end():limit]
         name = _NAME_RE.search(gap)
         between = _clean_name(gap[:name.start()] if name else gap)
-        # The next citation's case name right after the closing mark is the quote's source,
-        # even with no sentence break in the lead-in: "Miranda ... `As Mr. Justice Brandeis
-        # once observed: "..." Olmstead v. United States, 277 U.S. 438, 485" quotes Olmstead
-        # (exam brief 28: the quote's changed word was charged to Miranda too, a false MISQUOTE).
-        if config.QUOTE_TO_NEXT_CITATION and name and not between.strip():
-            return None
-        if re.search(r"[.;]\s", text[after_pins:m.end()]) and (
-                not between or (between[0].isupper() and not quote.endswith((".", "!", "?", "…")))):
+        if not between or (between[0].isupper() and not quote.endswith((".", "!", "?", "…"))):
             return None
     return quote, close.end()
 
@@ -888,9 +881,8 @@ _ID_RE = re.compile(r"(?<![A-Za-z])[Ii]d\.(?=[\s,:;)]|$)")
 _SHORT_FORM_RE = re.compile(r"\b(\d{1,4})\s+((?:[A-Z][A-Za-z]*\.?\s?(?:\d[a-z]{1,2}\.?\s?)?){1,4}?)\s*at\s+\d")
 # The short-form case name before "326 F.3d at 1312": "Rossotti, " or "Landry v. FDIC, ".
 _SHORT_NAME = r"(?:[A-Z][\w.'’&-]*(?:\s+(?:v\.\s+)?[A-Z][\w.'’&-]*){0,5},\s*)"
-# A short form directly after a quote's closing mark: "” Rossotti, 326 F.3d at 1312", also after
-# a period that ends the quoting sentence ("”. Renwick, 396 Dun. Rep. 3d at 56", holdout brief 6).
-_SHORT_AFTER_RE = re.compile(r"[.,;]?\s*(?:(?:[Ss]ee(?: also)?|[Cc]f\.)\s+)?" + _SHORT_NAME + "?" + _SHORT_FORM_RE.pattern[2:])
+# A short form directly after a quote's closing mark: "” Rossotti, 326 F.3d at 1312".
+_SHORT_AFTER_RE = re.compile(r"\s*(?:(?:[Ss]ee(?: also)?|[Cc]f\.)\s+)?" + _SHORT_NAME + "?" + _SHORT_FORM_RE.pattern[2:])
 
 
 def _short_uses(text: str, uses: list[CitationUse]) -> list[CitationUse]:
@@ -917,7 +909,7 @@ def _short_uses(text: str, uses: list[CitationUse]) -> list[CitationUse]:
             window = text[u.end:start]
             pos = _quote_backwards(window)
             gap = text[u.end + pos[1] + 1:start] if pos else ""
-            if pos and gap.strip(" ,;.") == "" and not _reviewer_quote(text, u.end + pos[0]):
+            if pos and gap.strip(" ,;") == "" and not _reviewer_quote(text, u.end + pos[0]):
                 quote = re.sub(r"\s+", " ", window[pos[0] + 1:pos[1]]).strip()
         if not quote:
             continue

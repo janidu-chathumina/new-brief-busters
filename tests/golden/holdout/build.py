@@ -401,9 +401,7 @@ def author():
           "One ruling cited only by its parallel reporter; an ellipsis that removes a negation; a holding stated in reverse.",
           [f"A vascular clamp was left in Ambrose Tull's abdomen after a hernia repair. The hospital says he needed an expert. He did not. {cite('4160222', pin=223)} ({q(renwick_surg)}); {cite('4160691', pin=693)} ({q(vashenko)}).",
            f"The same court applied that rule to an outpatient center. {cite('4110348', printed='111 Dun. App. 19')} ({q(larkspur_surg)}).",
-           # The brief must assert the reversed rule. "The hospital overreads X as holding <rule>"
-           # denied it, which the ruling agrees with, so the expected flag was not in the brief.
-           f"The hospital's fall-prevention claim needs no expert either. {cite('4160432')} held that a hospital's written protocol itself fixes the legal standard of care, so the jury needed only the protocol.",
+           f"The hospital's fall-prevention claim is different, and Tull concedes it needs an expert. But the hospital overreads {cite('4160432')} as holding that a hospital's written protocol itself fixes the legal standard of care.",
            f"The hospital also argues that an injury discovered on rounds proves nothing. It quotes {cite('3300719', pin=720)}: “An injury found at a scheduled morning check ... demonstrate[s] neglect.” The quotation is incomplete.",
            f"Tull's nurse expert may testify about turning and wound care. {cite('4110639', pin=640)} ({q(ridge)})."],
           [item("4160222", renwick_surg, pin=223), item("4160691", vashenko, pin=693),

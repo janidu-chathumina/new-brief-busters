@@ -31,7 +31,7 @@ from .datatypes import Finding
 from .extract import extract_brief
 from .fetch import fetch_brief
 from .gateway import lookup_citations
-from .judge import force_decisions, judge_items, move_nested_flags
+from .judge import force_decisions, judge_items
 
 log = logging.getLogger("brief_auditor")
 
@@ -276,7 +276,6 @@ def audit_with_stats(request: dict) -> tuple[dict, dict]:
             check_all(changed)
             judgements.update(judge_items(changed, findings, db, as_of, deadline, stats))
         stage("gateway", s)
-        move_nested_flags(items, judgements, findings, stats)
         # Per item, for the exam logs: the code finding codes and the judge's own verdict
         # (before the verdict rules). Codes and labels only, no brief or ruling text.
         # Why: the logs then show WHY an item ended CANNOT_VERIFY (a code fact that
@@ -328,8 +327,6 @@ def audit_with_stats(request: dict) -> tuple[dict, dict]:
             forced = force_decisions(doomed, findings, db, as_of, force_end, stats)
             if forced:
                 judgements.update(forced)
-                # A forced flag can complete an "A (citing B)" pair (exam brief 31's Landry).
-                move_nested_flags(items, judgements, findings, stats)
                 for k, j in forced.items():  # labels only, for the exam logs
                     stats.get("diag", {}).get(k, {})["forced"] = [j.verdict, j.error_type]
                 cv_diagnostics = {}

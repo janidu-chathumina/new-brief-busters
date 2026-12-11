@@ -621,36 +621,6 @@ def test_named_short_form_owns_the_quote_before_it(tiny_db):
     assert harlow[1].pins == [221]
 
 
-def test_named_short_form_after_a_period_owns_the_quote_before_it(tiny_db):
-    """"...: “...”. Harlow, 412 Dun. Rep. 3d at 221." A period between the closing mark and the
-    short form still makes the quote the short form's (holdout brief 6, 396 Dun. Rep. 3d 55: the
-    altered quote was never checked, a wrong VERIFIED)."""
-    from brief_auditor.citations import find_uses
-    t = ("Harlow v. Benning, 412 Dun. Rep. 3d 218, 220 (2019) (“A landlord who accepts rent waives the "
-         "breach.”). Her burden is modest: she need only show “a contract signed under economic duress "
-         "is void”. Harlow, 412 Dun. Rep. 3d at 221.")
-    harlow = [u for u in find_uses(doc_of(t), tiny_db) if u.key == "412 Dun. Rep. 3d 218"]
-    assert [u.quote for u in harlow][1:] == ["a contract signed under economic duress is void"]
-    assert harlow[1].pins == [221]
-
-
-def test_quote_followed_by_its_own_citation_is_not_the_previous_cases(tiny_db, monkeypatch):
-    """"A, cite `As Justice X observed: "..." B v. C, cite, pin": the next case's name right after
-    the closing mark makes it the quote's source, even with no sentence break before the quote
-    (exam brief 28: Miranda took Olmstead's quote and its changed word, a false MISQUOTE)."""
-    from brief_auditor import config
-    from brief_auditor.citations import find_uses
-    q = "A contract signed under economic duress is voidable, not void."
-    t = (f'Tallis v. Greenway Holdings, LLC, 96 Dun. App. 310 [2017] `As Justice Roe once observed: '
-         f'"{q}"\nHarlow v. Benning, 412 Dun. Rep. 3d 218, 221 (2019).\' (page 312)')
-    def quotes():
-        return {u.key: u.quote for u in find_uses(doc_of(t), tiny_db)}
-    monkeypatch.setattr(config, "QUOTE_TO_NEXT_CITATION", True)
-    assert quotes() == {"96 Dun. App. 310": None, "412 Dun. Rep. 3d 218": q}
-    monkeypatch.setattr(config, "QUOTE_TO_NEXT_CITATION", False)
-    assert quotes()["96 Dun. App. 310"] == q
-
-
 def test_context_stops_after_a_parenthetical_and_before_another_case(tiny_db):
     """OCR debris after "(dissenting opinion)." and a second case joined by "and" are not this
     citation's proposition (real golden brief 28)."""
@@ -684,15 +654,12 @@ def test_bare_signal_paragraph_takes_the_claim_before_it(tiny_db):
     assert "Tenants keep" not in find_uses(doc_of(t), tiny_db)[0].context
 
 
-def test_trailing_citation_shares_a_quote_its_ruling_holds(tiny_db, monkeypatch):
+def test_trailing_citation_shares_a_quote_its_ruling_holds(tiny_db):
     """"A, ... `As the court once observed: “...”' B, ..." : the quote A introduced is also
     B's when B's ruling holds the words (exam brief 28: Miranda quoting the Olmstead
     dissent, then the Olmstead citation). A trailing ruling without the words gets no quote,
-    so another case's quote never turns into a QUOTE_NOT_FOUND. With QUOTE_TO_NEXT_CITATION
-    on the quote is B's only: see the test above."""
-    from brief_auditor import config
+    so another case's quote never turns into a QUOTE_NOT_FOUND."""
     from brief_auditor.citations import find_uses
-    monkeypatch.setattr(config, "QUOTE_TO_NEXT_CITATION", False)
     q = "A party seeking an injunction must show irreparable harm."
     t = (f"Harlow v. Benning, 412 Dun. Rep. 3d 218 (2019) `As the court once observed: “{q}”\n"
          "Tallis v. Greenway Holdings, LLC, 96 Dun. App. 310, 310 (2017).")

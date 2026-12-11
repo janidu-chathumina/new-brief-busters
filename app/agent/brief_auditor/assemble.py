@@ -52,16 +52,6 @@ SUPPORTED_BY = {"MISQUOTE": {"QUOTE_ALTERED", "QUOTE_NOT_FOUND", "QUOTE_KEYWORD_
 # Later rulings that the judge may rely on for a proposition-specific overruling.
 OVERRULE_FINDINGS = {"OVERRULE_CANDIDATE", "OVERRULE_HINT", "OVERRULED_OTHER_GROUNDS", "OVERRULED_IN_PART"}
 
-
-def unsupported_overruled(c: set[str]) -> bool:
-    """True when code found no later ruling that overrules or questions the case.
-
-    OVERRULED needs a later ruling (its evidence is cut from one, pick_evidence), so without
-    one a model's OVERRULED cannot stand. Synthetic briefs 3, 4, 9, 10 and 12: the cited case
-    itself overruled another case, and the model read that as the cited case being overruled.
-    """
-    return not c & (OVERRULE_FINDINGS | {"OVERRULE_CONFIRMED", "OVERRULE_PRESERVED"})
-
 # Output schema (docs/brief.md). An item with any other field makes the whole output
 # invalid (score 0), so validate_response() checks against these sets.
 ITEM_FIELDS = {"key", "verdict", "error_type", "evidence", "confidence"}
@@ -166,11 +156,6 @@ def _decide(item: CitationItem, f: list[Finding], j: Judgement | None,
         # costs 0.5).
         if et == "MISQUOTE" and not c & QUOTE_CODES:
             contradicted = True
-        # OVERRULED with no later ruling at all: nothing to cut evidence from, so it would only
-        # turn into CANNOT_VERIFY at the evidence gate. Fall back to code (judge.py escalates
-        # such an answer first, ESCALATE_CONTRADICTED).
-        if et == "OVERRULED" and unsupported_overruled(c):
-            contradicted = True
         unmapped_pin = et == "WRONG_PAGE" and item is not None and not c & SUPPORTED_BY["WRONG_PAGE"] and not any(
             use.pins and (db is None or db.pin_spans(rec, use.reporter, use.pins)) for use in item.uses
         )
@@ -186,9 +171,7 @@ def _decide(item: CitationItem, f: list[Finding], j: Judgement | None,
             cv = code_verdict(f)
             # A preserved rule: code proved the quote, page and name, and the rule index that the
             # cited rule stayed good law. The model's OVERRULED was the only objection.
-            # Not for an OVERRULED with no later ruling at all: OVERRULED outranks MISQUOTE and
-            # MISREPRESENTED_HOLDING, so the model may not have looked for those.
-            if et == "OVERRULED" and contradicted and cv[0] == "VERIFIED" and "OVERRULE_PRESERVED" in c:
+            if et == "OVERRULED" and contradicted and cv[0] == "VERIFIED":
                 return cv
             return cv if cv[0] == "FLAGGED" else ("CANNOT_VERIFY", None, 0.5)
         # code saw a higher-priority error the model did not name
