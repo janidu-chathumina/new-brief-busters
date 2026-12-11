@@ -380,10 +380,7 @@ def doomed_abstains(resp: dict, items: list) -> list:
                 and rec.get("text_status") == "available" and rec.get("text")):
             abstains.append(it)
     n = len(out_items)
-    # Best case for an abstain: the citation is correct, and CANNOT_VERIFY still earns the
-    # error_type third of the item ((2 * verdict + 1 * type) / 3, docs/brief.md). Only a brief
-    # that misses PASS_MEAN even then is sure to fail. Counting abstains as 0 forced 4-item
-    # briefs with one abstain (3.33 / 4 = 0.83 can pass) and broke golden briefs that passed.
+    # An abstain counts as config.ABSTAIN_BEST_CREDIT (see there for why it is 0, not 1/3).
     best = (n - len(abstains) + len(abstains) * config.ABSTAIN_BEST_CREDIT) / n
     if not abstains or best >= config.PASS_MEAN:
         return []

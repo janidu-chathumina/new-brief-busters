@@ -12,10 +12,17 @@ def _brief(verdicts, records=None):
 
 
 def test_an_abstain_the_brief_can_afford_is_left_alone():
-    """CANNOT_VERIFY on a correct citation still earns 1/3 (verdict 2 parts, type 1 part)."""
-    resp, items = _brief(["VERIFIED"] * 4 + ["CANNOT_VERIFY"])        # 4.33/5 = 0.87
+    resp, items = _brief(["VERIFIED"] * 4 + ["CANNOT_VERIFY"])        # 4/5 = 0.8 passes
     assert doomed_abstains(resp, items) == []
-    resp, items = _brief(["VERIFIED"] * 3 + ["CANNOT_VERIFY"])        # 3.33/4 = 0.83 can pass
+
+
+def test_a_four_item_brief_with_one_abstain_is_decided(monkeypatch):
+    """Abstains count 0 (config.ABSTAIN_BEST_CREDIT): 3/4 is decided (exam brief 31). With
+    the 1/3 credit an abstain can earn, 3.33/4 = 0.83 would be left alone."""
+    from brief_auditor import config
+    resp, items = _brief(["VERIFIED"] * 3 + ["CANNOT_VERIFY"])
+    assert len(doomed_abstains(resp, items)) == 1
+    monkeypatch.setattr(config, "ABSTAIN_BEST_CREDIT", 1 / 3)
     assert doomed_abstains(resp, items) == []
 
 

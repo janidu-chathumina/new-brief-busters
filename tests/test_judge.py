@@ -534,7 +534,54 @@ def test_code_decides_only_what_no_reply_can_change():
     assert {decide(it, ov, j)[:2] for j in replies if j.verdict != "CANNOT_VERIFY"} == {decide(it, ov, None)[:2]}
     assert not code_decides([Finding("NAME_MISMATCH", "", score=0.6), Finding("PAGE_OK", "")])
     assert not code_decides(kw + [Finding("OVERRULE_CANDIDATE", "")])
-    assert not code_decides([Finding("NAME_MATCH", ""), Finding("QUOTE_EXACT", ""), Finding("PAGE_MISMATCH", "")])
+
+
+def test_code_decides_a_proven_wrong_page_or_dissent_quote():
+    """An exact quote on another page, or a dissent quoted as the holding, is answered by
+    code: a FLAGGED reply gives the same answer and a VERIFIED or CANNOT_VERIFY reply only
+    loses it. With a quote problem or an overruling finding the model is still asked."""
+    from brief_auditor.assemble import decide
+    from brief_auditor.checks import code_decides
+    from brief_auditor.datatypes import CitationItem, Finding, Judgement
+    it = CitationItem(key="1 X 1", uses=[], record={"text_status": "available", "text": "x"})
+    name, exact = Finding("NAME_MATCH", ""), Finding("QUOTE_EXACT", "")
+    cases = {"WRONG_PAGE": [name, exact, Finding("PAGE_MISMATCH", "")],
+             "MISREPRESENTED_HOLDING": [name, exact, Finding("PAGE_OK", ""), Finding("IN_DISSENT", "")]}
+    for et, f in cases.items():
+        assert code_decides(f) and decide(it, f, None)[:2] == ("FLAGGED", et)
+        for reply in config.ERROR_TYPES:
+            if reply not in ("FABRICATED_CASE", "OVERRULED"):
+                got = decide(it, f, Judgement("FLAGGED", reply, None, 0.95, ""))[:2]
+                assert got in {("FLAGGED", et), ("CANNOT_VERIFY", None)}
+    assert code_decides([name, exact, Finding("PIN_OUT_OF_RANGE", "")])
+    page = cases["WRONG_PAGE"]
+    for extra in ("QUOTE_NOT_FOUND", "QUOTE_ALTERED", "QUOTE_ELLIPSIS",
+                  "OVERRULE_CANDIDATE", "OVERRULED_IN_PART", "NAME_UNSURE"):
+        assert not code_decides(page + [Finding(extra, "")]), extra
+    # An ellipsis that drops a limit outranks the page: MISQUOTE.
+    ell = page + [Finding("QUOTE_ELLIPSIS", ""), Finding("ELLIPSIS_DROPS_LIMIT", "")]
+    assert code_decides(ell) and decide(it, ell, None)[:2] == ("FLAGGED", "MISQUOTE")
+    assert not code_decides([name, Finding("PAGE_MISMATCH", "")])  # no exact quote: the judge decides
+
+
+def test_code_decides_an_ellipsis_that_drops_a_limit():
+    """An exact quote whose ellipsis cuts "not" or "only" is a MISQUOTE by code; a FLAGGED
+    reply gives the same answer and any other reply only loses it."""
+    from brief_auditor.assemble import decide
+    from brief_auditor.checks import code_decides, code_verdict
+    from brief_auditor.datatypes import CitationItem, Finding, Judgement
+    it = CitationItem(key="1 X 1", uses=[], record={"text_status": "available", "text": "x"})
+    f = [Finding("NAME_MATCH", ""), Finding("QUOTE_EXACT", ""), Finding("PAGE_OK", ""),
+         Finding("QUOTE_ELLIPSIS", ""), Finding("ELLIPSIS_DROPS_LIMIT", "")]
+    assert code_decides(f) and code_verdict(f)[:2] == ("FLAGGED", "MISQUOTE")
+    for reply in config.ERROR_TYPES:
+        if reply not in ("FABRICATED_CASE", "OVERRULED"):
+            got = decide(it, f, Judgement("FLAGGED", reply, None, 0.95, ""))[:2]
+            assert got in {("FLAGGED", "MISQUOTE"), ("CANNOT_VERIFY", None)}
+    for extra in ("QUOTE_NOT_FOUND", "QUOTE_ALTERED", "OVERRULE_CANDIDATE", "NAME_UNSURE"):
+        assert not code_decides(f + [Finding(extra, "")]), extra
+    # A plain ellipsis (no limit dropped) still goes to the judge.
+    assert not code_decides([x for x in f if x.code != "ELLIPSIS_DROPS_LIMIT"])
 
 
 def _forced_setup(monkeypatch, reply):
@@ -584,6 +631,57 @@ def test_a_case_cited_inside_another_cases_citing_parenthetical_is_marked():
     assert not nested_citing(use("1 U.S. 1", "(quoting Smith v. Jones, 1 U.S. 1, 3)"))
 
 
+def _long_db():
+    from brief_auditor.casedb import CaseDB
+    filler = "The parties dispute many facts about the zoning hearing and the notice given. " * 20 + "\n"
+    text = "*700 OPINION\n" + filler * 6 + "We hold that words of a statute keep their ordinary meaning.\n" + filler * 6
+    return CaseDB([{"case_id": "c", "case_name": "Levin v. Parsippany", "citations": ["411 A.2d 704"],
+                    "court": "Supreme Court", "date_filed": "1980-01-01", "text_status": "available", "text": text}]), text
+
+
+def test_outline_is_numbered_capped_and_marks_holdings():
+    db, text = _long_db()
+    outline, spans = judge._outline(db.by_id["c"], db)
+    assert spans[0][0] == 0 and spans[-1][1] == len(text) and len(outline.encode()) <= config.OUTLINE_MAX_BYTES
+    assert outline.startswith("1. [") and "holds: We hold that words of a statute" in outline
+
+
+def test_chosen_sections_come_first_in_the_escalation_prompt(tiny_db):
+    db, text = _long_db()
+    it = find_items(doc_of("Levin v. Parsippany, 411 A.2d 704 (1980), requires actual harm."), db)[0]
+    spans = judge._outline_spans(text)
+    k = next(n for n, (s, e) in enumerate(spans, 1) if s <= text.find("We hold") < e)
+    chosen = judge._chosen_sections(it, db, [k], spans)
+    prompt = judge.build_prompt(it, run_checks(it, db, "2020-01-01"), db, "2020-01-01", chosen=chosen)
+    first = prompt[prompt.index("<ruling "):]
+    assert f"outline section {k}, chosen for this claim" in first.split("</ruling>")[0]
+    assert "We hold that words of a statute" in first.split("</ruling>")[0]
+
+
+def test_failed_outline_pick_still_escalates(tiny_db, monkeypatch):
+    """A failed pick call never blocks the escalation itself."""
+    db, text = _long_db()
+    items = find_items(doc_of("Levin v. Parsippany, 411 A.2d 704 (1980), requires actual harm."), db)
+    findings = {i.key: run_checks(i, db, "2020-01-01") for i in items}
+
+    class FakeAgent:
+        def __call__(self, prompt):
+            return '{"verdict":"CANNOT_VERIFY","error_type":null,"confidence":0.5,"support_quote":null,"reason":"x"}'
+
+    def broken_pick(*a, **k):
+        raise RuntimeError("pick failed")
+
+    monkeypatch.setattr(config, "JUDGE_MODE", "real")
+    monkeypatch.setattr(config, "ESCALATE_MODEL_ID", "stronger-model")
+    monkeypatch.setattr(config, "OUTLINE_ESCALATION", True)
+    monkeypatch.setattr(judge, "_call_outline_pick", broken_pick)
+    monkeypatch.setattr(judge, "_new_agent", lambda *a, **k: FakeAgent())
+    monkeypatch.setattr(judge, "_usage", lambda _: (1, 1))
+    stats = {}
+    judge.judge_items(items, findings, db, "2020-01-01", time.monotonic() + 60, stats)
+    assert stats.get("outline_picks") == 1 and stats.get("escalations") == 1
+
+
 def test_consistent_check_gives_verified_only_if_no_use_abstained(tiny_db, monkeypatch):
     """The holding check reads only the prompt behind the flag (here a per-use call). Its
     CONSISTENT turns the item VERIFIED only when the rest of the item was VERIFIED: if the
@@ -617,43 +715,6 @@ def test_consistent_check_gives_verified_only_if_no_use_abstained(tiny_db, monke
         return out[items[0].key].verdict
     assert run("VERIFIED") == "VERIFIED"
     assert run("CANNOT_VERIFY") == "CANNOT_VERIFY"
-
-
-def test_an_unsure_per_use_answer_is_escalated(tiny_db, monkeypatch):
-    """Haiku abstains on the claim use; Sonnet is asked that use again and its flag counts
-    (exam brief 31, Landry's added "only when" limit)."""
-    t = ("A landlord's acceptance of rent never waives a breach of the lease in any circumstance. "
-         "Harlow v. Benning, 412 Dun. Rep. 3d 218, 220 (2019). Later the court said: “A contract signed "
-         "under economic duress is voidable, not void.” Harlow, 412 Dun. Rep. 3d at 221.")
-    items = find_items(doc_of(t), tiny_db)
-    findings = {i.key: run_checks(i, tiny_db, "2020-01-01") for i in items}
-    q = "A contract signed under economic duress is voidable"
-    calls = []
-
-    class FakeAgent:
-        def __init__(self, system_prompt, model_id=None):
-            self.system_prompt, self.model_id = system_prompt, model_id
-
-        def __call__(self, prompt):
-            if self.system_prompt is judge.MRH_CHECK_PROMPT:
-                return '{"decision":"CONTRADICTS","support_quote":"%s","confidence":0.9,"reason":"r"}' % q
-            per_use = prompt.count("- printed name:") == 1
-            calls.append((per_use, self.model_id))
-            if not per_use:
-                return '{"verdict":"VERIFIED","error_type":null,"support_quote":"%s","confidence":0.95}' % q
-            if self.model_id == "strong":
-                return '{"verdict":"FLAGGED","error_type":"MISREPRESENTED_HOLDING","support_quote":"%s","confidence":0.8}' % q
-            return '{"verdict":"CANNOT_VERIFY","error_type":null,"support_quote":null,"confidence":0.65}'
-    monkeypatch.setattr(config, "JUDGE_MODE", "real")
-    monkeypatch.setattr(config, "MRH_CHECK", True)
-    monkeypatch.setattr(config, "ESCALATE_MODEL_ID", "strong")
-    monkeypatch.setattr(judge, "_new_agent", lambda system_prompt, model_id=None: FakeAgent(system_prompt, model_id))
-    monkeypatch.setattr(judge, "_usage", lambda _: (10, 5))
-    stats = {}
-    out = judge.judge_items(items, findings, tiny_db, "2020-01-01", time.monotonic() + 60, stats)
-    j = out[items[0].key]
-    assert (j.verdict, j.error_type) == ("FLAGGED", "MISREPRESENTED_HOLDING")
-    assert (True, "strong") in calls and stats["escalations"] == 1
 
 
 def test_forced_decision_takes_the_holding_checks_lean_without_a_call(monkeypatch):
