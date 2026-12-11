@@ -631,40 +631,6 @@ def build_response(items: list[CitationItem], findings: dict[str, list[Finding]]
             "summary": f"Checked {n} citations: {a} verified, {b} flagged, {n - a - b} cannot verify."}
 
 
-def shared_quote_abstain(resp: dict, items: list[CitationItem], stats: dict | None = None) -> dict:
-    """One altered quote charged to two citations: keep the flag on the source, abstain on the other.
-
-    "Miranda ... As Mr. Justice Brandeis once observed: "..." Olmstead v. United States, 277 U.S.
-    438, 485": both carry the same quote, so both were flagged MISQUOTE for one changed word. The
-    citation printed right after the quote is its source; whether the answer key also charges the
-    case that introduced it is uncertain, and a false flag costs -0.5 while CANNOT_VERIFY costs
-    nothing (exam brief 28). Only for MISQUOTE flags whose every quoted use shares its quote with
-    a later citation that is itself flagged MISQUOTE (config.SHARED_QUOTE_ABSTAIN).
-    """
-    if not config.SHARED_QUOTE_ABSTAIN:
-        return resp
-    def norm(q):
-        return re.sub(r"\W+", " ", (q or "").lower()).strip()
-    out = {x.get("key"): x for x in resp.get("items", [])}
-    misquote = {it.key: it for it in items
-                if (out.get(it.key) or {}).get("verdict") == "FLAGGED"
-                and (out.get(it.key) or {}).get("error_type") == "MISQUOTE"}
-    for a in misquote.values():
-        quoted = [u for u in a.uses if norm(u.quote)]
-        if not quoted:
-            continue
-        def later_source(u):
-            return any(b.key != a.key and any(norm(v.quote) == norm(u.quote) and v.start > u.start
-                                              for v in b.uses) for b in misquote.values())
-        if all(later_source(u) for u in quoted):
-            x = out[a.key]
-            x.update(verdict="CANNOT_VERIFY", error_type=None)
-            x.pop("evidence", None)
-            if stats is not None:
-                stats["shared_quote_abstain"] = stats.get("shared_quote_abstain", 0) + 1
-    return resp
-
-
 def all_cannot_verify(resp: dict) -> dict:
     """Safe fallback: make every item CANNOT_VERIFY, except FABRICATED_CASE items.
 
