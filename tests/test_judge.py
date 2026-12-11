@@ -879,3 +879,52 @@ def test_the_decision_trail_records_each_forced_try(monkeypatch):
     steps = stats["trail"]["1 U.S. 1"]
     assert [s[0] for s in steps] == ["forced", "forced"]
     assert steps[0][2:] == ["CANNOT_VERIFY", None, 0.4] and steps[1][2:4] == ["FLAGGED", "MISREPRESENTED_HOLDING"]
+
+
+def test_per_use_call_runs_beside_the_items_own_call(tiny_db, monkeypatch):
+    """The per-use call starts with the item's own call, not after it: the item call here only
+    answers once the per-use call has started (sequential calls would wait the full timeout)."""
+    import threading
+    t = ("A landlord's acceptance of rent never waives a breach of the lease in any circumstance. "
+         "Harlow v. Benning, 412 Dun. Rep. 3d 218, 220 (2019). Later the court said: “A contract signed "
+         "under economic duress is voidable, not void.” Harlow, 412 Dun. Rep. 3d at 221.")
+    items = find_items(doc_of(t), tiny_db)
+    findings = {i.key: run_checks(i, tiny_db, "2020-01-01") for i in items}
+    use_started = threading.Event()
+    q = "A contract signed under economic duress is voidable"
+
+    class FakeAgent:
+        def __call__(self, prompt):
+            if prompt.count("- printed name:") > 1:  # the whole-item call
+                assert use_started.wait(5), "the per-use call did not start beside the item call"
+            else:
+                use_started.set()
+            return '{"verdict":"VERIFIED","error_type":null,"support_quote":"%s","confidence":0.9}' % q
+    monkeypatch.setattr(config, "JUDGE_MODE", "real")
+    monkeypatch.setattr(config, "ESCALATE_MODEL_ID", "")
+    monkeypatch.setattr(judge, "_new_agent", lambda *a, **k: FakeAgent())
+    monkeypatch.setattr(judge, "_usage", lambda _: (10, 5))
+    stats = {}
+    out = judge.judge_items(items, findings, tiny_db, "2020-01-01", time.monotonic() + 30, stats)
+    assert stats["per_use_checks"] == 1 and out[items[0].key].verdict == "VERIFIED"
+
+
+def test_tokens_are_counted_per_model():
+    """Each call's tokens go to its model's row; cache reads and writes are kept apart."""
+    stats = {}
+    judge._count_tokens(stats, None, (100, 10))
+    judge._count_tokens(stats, "strong", judge.Usage(300, 30, cache_read=200, cache_write=0))
+    assert (stats["input_tokens"], stats["output_tokens"]) == (400, 40)
+    assert stats["tokens_by_model"] == {
+        config.MODEL_ID: {"input": 100, "output": 10, "cache_read": 0, "cache_write": 0},
+        "strong": {"input": 300, "output": 30, "cache_read": 200, "cache_write": 0}}
+
+
+def test_effort_follows_the_kind_of_call(monkeypatch):
+    for name, value in (("JUDGE_EFFORT", "medium"), ("ESCALATE_EFFORT", "high"),
+                        ("OUTLINE_EFFORT", "low"), ("MRH_CHECK_EFFORT", "xhigh")):
+        monkeypatch.setattr(config, name, value)
+    assert judge._effort_for(judge.SYSTEM_PROMPT, None) == "medium"
+    assert judge._effort_for(judge.SYSTEM_PROMPT, "strong-model") == "high"
+    assert judge._effort_for(judge.OUTLINE_PROMPT, "strong-model") == "low"
+    assert judge._effort_for(judge.MRH_CHECK_PROMPT, "strong-model") == "xhigh"
