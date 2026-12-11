@@ -29,9 +29,12 @@ import logging
 import threading
 import uuid
 from collections import OrderedDict
+from concurrent.futures import Future
 from datetime import date
 
+from botocore.exceptions import BotoCoreError, ClientError
 from strands import Agent, tool
+from strands.types.exceptions import SessionException
 
 from memory.session import get_actor_id, get_memory_session_manager
 
@@ -79,6 +82,7 @@ user tells you are saved for later.
 lawyer should review flagged items."""
 
 _agents: OrderedDict[tuple[str, str], Agent] = OrderedDict()  # (actor ID, session ID) -> agent
+_agent_builds: dict[tuple[str, str], Future[Agent]] = {}
 _lock = threading.Lock()
 
 
@@ -160,10 +164,14 @@ def _new_agent(session_id: str, actor_id: str) -> Agent:
     from strands.agent.conversation_manager import SlidingWindowConversationManager
     from .llm import build_model
     model = build_model(config.CHAT_MODEL_ID, config.CHAT_MAX_TOKENS)
-    return Agent(model=model, system_prompt=SYSTEM_PROMPT.format(today=date.today().isoformat()),
-                 tools=_tools(), callback_handler=None,
-                 session_manager=get_memory_session_manager(session_id, actor_id),
-                 conversation_manager=SlidingWindowConversationManager(window_size=config.CHAT_WINDOW))
+    tools = _tools()
+    try:
+        return Agent(model=model, system_prompt=SYSTEM_PROMPT.format(today=date.today().isoformat()),
+                     tools=tools, callback_handler=None,
+                     session_manager=get_memory_session_manager(session_id, actor_id),
+                     conversation_manager=SlidingWindowConversationManager(window_size=config.CHAT_WINDOW))
+    except (BotoCoreError, ClientError) as error:
+        raise SessionException("AgentCore Memory could not initialize the session") from error
 
 
 def get_agent(session_id: str, actor_id: str) -> Agent:
@@ -173,11 +181,29 @@ def get_agent(session_id: str, actor_id: str) -> Agent:
         if key in _agents:
             _agents.move_to_end(key)
             return _agents[key]
+        pending = _agent_builds.get(key)
+        build_agent = pending is None
+        if pending is None:
+            pending = _agent_builds[key] = Future()
+
+    if not build_agent:
+        return pending.result()
+
+    try:
         agent = _new_agent(session_id, actor_id)
-        if len(_agents) >= config.CHAT_CACHE_SIZE:
-            _agents.popitem(last=False)
+    except BaseException as error:
+        with _lock:
+            del _agent_builds[key]
+            pending.set_exception(error)
+        raise
+
+    with _lock:
         _agents[key] = agent
-        return agent
+        if len(_agents) > config.CHAT_CACHE_SIZE:
+            _agents.popitem(last=False)
+        del _agent_builds[key]
+        pending.set_result(agent)
+    return agent
 
 
 def _session_id(payload: dict, context) -> str:
@@ -196,13 +222,41 @@ async def stream(payload: dict, context=None):
         return
     session_id = _session_id(payload, context)
     actor_id = get_actor_id(payload)
+    agent = None
+    sent_text = False
+    answer_complete = False
     try:
         # Agent initialization can restore session history through blocking SDK calls.
         agent = await asyncio.to_thread(get_agent, session_id, actor_id)
         async for ev in agent.stream_async(prompt):
-            text = ev.get("data") if isinstance(ev, dict) else None
+            if not isinstance(ev, dict):
+                continue
+            stop = ev.get("event", {}).get("messageStop")
+            if stop:
+                answer_complete = stop.get("stopReason") in ("end_turn", "stop_sequence")
+            text = ev.get("data")
             if text:
+                sent_text = True
                 yield text
-    except Exception as e:
-        log.exception("chat turn failed")
-        yield f"Sorry, I could not finish this request ({type(e).__name__}). Please try again."
+    except Exception as error:
+        if not isinstance(error, SessionException) and not isinstance(error.__cause__, SessionException):
+            log.exception("chat turn failed")
+            yield f"Sorry, I could not finish this request ({type(error).__name__}). Please try again."
+            return
+
+        log.exception("AgentCore Memory failed during the chat turn")
+        if agent is None:
+            yield "AgentCore Memory could not open this session. Please try again."
+            return
+
+        # The SDK may have appended messages in memory before their writes failed.
+        # Reopen from persisted history on the next turn.
+        key = (actor_id, session_id)
+        with _lock:
+            if _agents.get(key) is agent:
+                del _agents[key]
+        if answer_complete and sent_text:
+            yield "\n\nAgentCore Memory could not save this turn."
+        else:
+            prefix = "\n\n" if sent_text else ""
+            yield prefix + "AgentCore Memory could not save this turn, so I could not finish the reply."

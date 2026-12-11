@@ -18,6 +18,8 @@ import json
 import os
 import sys
 import types
+from concurrent.futures import Future, ThreadPoolExecutor
+from threading import Event
 
 import pytest
 
@@ -144,7 +146,7 @@ def fake_memory(chat_env, monkeypatch):
 
     def make_client(session, service_name, *args, **kwargs):
         if service_name == "bedrock-agentcore":
-            service.meta = types.SimpleNamespace(region_name=kwargs.get("region_name"))
+            service.meta = types.SimpleNamespace(region_name=kwargs.get("region_name"), config=kwargs.get("config"))
             return service
         return client(session, service_name, *args, **kwargs)
 
@@ -228,6 +230,10 @@ def test_chat_calls_tool_and_streams(chat_env, fake_memory):
     stored = " ".join(fake_memory.stored_texts("default", ctx.session_id))
     assert "Is 358 Dun. 42 a real case?" in stored
     assert "358 Dun. 42 is FLAGGED: FABRICATED_CASE." in stored
+    sdk_config = fake_memory.meta.config
+    assert sdk_config.connect_timeout == chat.config.MEMORY_CONNECT_TIMEOUT
+    assert sdk_config.read_timeout == chat.config.MEMORY_READ_TIMEOUT
+    assert sdk_config.retries == {"mode": "standard", "total_max_attempts": chat.config.MEMORY_MAX_ATTEMPTS}
 
 
 def test_two_sessions_share_memory(chat_env, fake_memory):
@@ -266,6 +272,83 @@ def test_session_history_restores_after_cache_eviction(chat_env, fake_memory):
     collect(chat.stream({"prompt": "Follow up", "actorId": "ana@x"}, context))
     assert "The filing deadline is 14 March." in _user_texts(calls[1])
     assert ("mem-123", "/users/ana_x/facts", "Follow up") in fake_memory.searches
+
+
+def test_memory_setup_failure_allows_next_request_to_retry(chat_env, fake_memory, monkeypatch):
+    from botocore.exceptions import EndpointConnectionError
+    from brief_auditor import chat
+
+    def unavailable(**kwargs):
+        raise EndpointConnectionError(endpoint_url="https://memory.example")
+
+    script, calls = chat_env
+    session = types.SimpleNamespace(session_id="session-one-xxxxxxxxxxxxxxxxxxxxxxxxx")
+    with monkeypatch.context() as patch:
+        patch.setattr(fake_memory, "list_events", unavailable)
+        assert collect(chat.stream({"prompt": "Hello"}, session)) == [
+            "AgentCore Memory could not open this session. Please try again."
+        ]
+    assert calls == []
+    script.append(("text", "Hello."))
+    assert collect(chat.stream({"prompt": "Hello"}, session)) == ["Hello."]
+
+
+def test_memory_write_failure_keeps_completed_reply(chat_env, fake_memory, monkeypatch):
+    from botocore.exceptions import ReadTimeoutError
+    from brief_auditor import chat
+
+    create_event = fake_memory.create_event
+
+    def fail_assistant_write(**event):
+        if any(part.get("conversational", {}).get("role") == "ASSISTANT" for part in event["payload"]):
+            raise ReadTimeoutError(endpoint_url="https://memory.example")
+        return create_event(**event)
+
+    monkeypatch.setattr(fake_memory, "create_event", fail_assistant_write)
+    script, calls = chat_env
+    script.append(("text", "Here is |the answer."))
+    session = types.SimpleNamespace(session_id="session-one-xxxxxxxxxxxxxxxxxxxxxxxxx")
+    chunks = collect(chat.stream({"prompt": "Hello"}, session))
+    assert "".join(chunks) == "Here is the answer.\n\nAgentCore Memory could not save this turn."
+    assert len(calls) == 1
+    assert ("default", session.session_id) not in chat._agents
+
+
+def test_agent_setup_coalesces_same_session_without_blocking_others(chat_env, monkeypatch):
+    from brief_auditor import chat
+
+    first_started = Event()
+    release_first = Event()
+    same_session_waiting = Event()
+    builds = []
+
+    class ObservedFuture(Future):
+        def result(self, timeout=None):
+            same_session_waiting.set()
+            return super().result(timeout=timeout)
+
+    def build(session_id, actor_id):
+        builds.append((actor_id, session_id))
+        if session_id == "first":
+            first_started.set()
+            assert release_first.wait(timeout=5)
+        return object()
+
+    monkeypatch.setattr(chat, "Future", ObservedFuture)
+    monkeypatch.setattr(chat, "_new_agent", build)
+    with ThreadPoolExecutor(max_workers=3) as executor:
+        first = executor.submit(chat.get_agent, "first", "actor")
+        try:
+            assert first_started.wait(timeout=5)
+            duplicate = executor.submit(chat.get_agent, "first", "actor")
+            assert same_session_waiting.wait(timeout=5)
+            other = executor.submit(chat.get_agent, "other", "actor")
+            assert other.result(timeout=5) is chat.get_agent("other", "actor")
+            assert not first.done()
+        finally:
+            release_first.set()
+        assert first.result(timeout=5) is duplicate.result(timeout=5)
+    assert builds == [("actor", "first"), ("actor", "other")]
 
 
 def test_chat_error_gives_apology(chat_env, monkeypatch):

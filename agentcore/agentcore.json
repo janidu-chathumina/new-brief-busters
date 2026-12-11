@@ -38,10 +38,6 @@
         {
           "name": "ESCALATE_MODEL_ID",
           "value": "global.anthropic.claude-sonnet-5-5"
-        },
-        {
-          "name": "MEMORY_ID",
-          "value": "BriefAuditor_default_agentMemory-uXhkbG4wz2"
         }
       ],
       "protocol": "HTTP",

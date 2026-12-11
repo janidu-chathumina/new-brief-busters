@@ -681,3 +681,6 @@ CHAT_CACHE_SIZE = 128          # chat agents kept in memory, one per session (LR
 # so a fact told in one session can be found in the next session (new session ID each time).
 DEFAULT_ACTOR_ID = os.environ.get("DEFAULT_ACTOR_ID", "default")
 MEMORY_RECORDS_TOP_K = 5       # semantic records requested from the actor's facts namespace
+MEMORY_CONNECT_TIMEOUT = 2     # seconds per SDK connection attempt
+MEMORY_READ_TIMEOUT = 3        # seconds per SDK response read
+MEMORY_MAX_ATTEMPTS = 2        # initial request and at most one standard SDK retry

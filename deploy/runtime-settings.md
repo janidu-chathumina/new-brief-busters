@@ -60,7 +60,8 @@ and writes AgentCore Memory (judged exam, two-session case = the Memory half of 
   add one with `agentcore add memory` (check `agentcore add memory --help` for the flags).
 - `agentcore deploy` injects the ID as `MEMORY_AGENTMEMORY_ID`. The Strands agent uses
   `AgentCoreMemorySessionManager` to persist and restore its session and retrieve
-  facts from `/users/{actorId}/facts`. For local runs, you can set `MEMORY_ID` directly.
+  facts from `/users/{actorId}/facts`. For local runs, set `MEMORY_ID` in your ignored
+  project-root `.env` or export it in your shell.
 - Turn on Memory log delivery and tracing (Participant technical guide 3.5), or the
   Memory calls leave no evidence.
 - Two-session test (two different session IDs, only a prompt):
