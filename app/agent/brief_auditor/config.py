@@ -77,6 +77,17 @@ ESCALATE_BELOW = 0.70          # escalate when the first judgement's confidence 
 # Also escalate every CANNOT_VERIFY, whatever its confidence: an abstain at exactly 0.70 was
 # never asked again (real golden brief 29).
 ESCALATE_CANNOT_VERIFY = os.environ.get("ESCALATE_CANNOT_VERIFY", "1") != "0"
+# Escalation on a long ruling first shows the stronger model a numbered outline of the ruling
+# and lets it pick the sections to read: word-matched passages miss a holding the brief states
+# in other words (real golden brief 28, 347 U.S. 260: 40,000 characters, support not shown).
+OUTLINE_ESCALATION = os.environ.get("OUTLINE_ESCALATION", "1") != "0"
+OUTLINE_MIN_RULING_CHARS = 6_000   # shorter rulings: the usual passages already cover most of it
+OUTLINE_MAX_SECTIONS = 80          # about this many outline lines (line-break cuts add a few); long rulings get longer sections
+OUTLINE_SECTION_CHARS = 1_200      # smallest section
+OUTLINE_LINE_CHARS = 110           # characters of a section's opening shown in its outline line
+OUTLINE_MAX_BYTES = 10_000         # outline size cap (the pick prompt stays under PROMPT_MAX_BYTES)
+OUTLINE_PICKS = 3                  # sections the model may choose
+OUTLINE_PASSAGE_CHARS = 2_400      # a chosen section longer than this is cut to its best window
 # Model families that still accept the `temperature` sampling parameter. Anthropic removed
 # temperature/top_p/top_k from Sonnet 5 and Opus 4.7 onwards: those models reject a request
 # carrying any of them with ValidationException. Everything older (Haiku 4.5, Sonnet 4.6,
@@ -138,6 +149,8 @@ JUDGE_MAX_WORKERS = 8
 # reasoning before the structured answer (seen on the TR provider), so 400 cut every call
 # off (MaxTokensReachedException). 1200 leaves room; it is a cap, not what each call uses.
 JUDGE_MAX_TOKENS = int(os.environ.get("JUDGE_MAX_TOKENS", "1200"))
+# Cap for models that think first (no temperature: Sonnet 5.5); see judge._new_agent.
+THINKING_MAX_TOKENS = int(os.environ.get("THINKING_MAX_TOKENS", "4000"))
 # Tries per judge call. Retries wait a bit longer each time (Bedrock throttling, trap 14).
 JUDGE_RETRIES = 3
 PROMPT_MAX_BYTES = 16_000      # Strands logs each turn; > 25 KB breaks the evaluator's trace
@@ -539,7 +552,19 @@ MRH_CONSISTENT_VERIFY_MIN_CONF = float(os.environ.get("MRH_CONSISTENT_VERIFY_MIN
 # help: FORCE_DECISION asks the stronger model once more with abstaining not allowed.
 # Briefs that can still pass are never touched. "0" turns it off.
 PASS_MEAN = 0.8
+# What an abstain is counted as when deciding whether a brief is lost. On a correct citation
+# CANNOT_VERIFY earns 1/3 (the error_type part), so 1/3 would force only briefs sure to fail.
+# 0 also forces a 4-item brief with one abstain (3.33 / 4 can pass if that citation is
+# correct). Live, exam brief 31 (4 items) kept Landry as its only abstain in some runs and
+# failed with 1/3; every forced answer on it was right. No golden brief has that shape.
+ABSTAIN_BEST_CREDIT = 0.0
 FORCE_DECISION = os.environ.get("FORCE_DECISION", "1") != "0"
+# The forced call may run until DEADLINE_SECONDS + FORCE_EXTRA_SECONDS (80 s, inside the 120 s
+# silence limit), if at least FORCE_MIN_SECONDS are left. In the exam the judge stage of a
+# failing brief took 8-10 s, so this rarely binds; on a slow network the old rule (30 s left
+# of 60) skipped the forced call and the brief kept its abstain.
+FORCE_EXTRA_SECONDS = 20
+FORCE_MIN_SECONDS = 12
 # The six error types the contract allows. Any other value would make the output invalid.
 ERROR_TYPES = ["FABRICATED_CASE", "WRONG_NAME", "WRONG_PAGE", "MISQUOTE",
                "MISREPRESENTED_HOLDING", "OVERRULED"]

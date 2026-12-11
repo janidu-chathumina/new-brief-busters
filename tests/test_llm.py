@@ -92,3 +92,13 @@ def test_unknown_provider_fails_at_import(monkeypatch):
         importlib.reload(config)
     monkeypatch.setenv("LLM_PROVIDER", "bedrock")  # not delenv: a local .env would fill in "tr"
     importlib.reload(config)
+
+
+def test_thinking_models_get_room_to_think(monkeypatch):
+    """Sonnet 5.5 thinks before it answers; 1200 tokens cut the forced call off
+    (MaxTokensReachedException, exam brief 31). Haiku 4.5 keeps the small cap."""
+    from brief_auditor import judge
+    monkeypatch.setattr(config, "LLM_PROVIDER", "bedrock")
+    big = judge._new_agent("s", "global.anthropic.claude-sonnet-5-5").model.get_config()["max_tokens"]
+    small = judge._new_agent("s", "global.anthropic.claude-haiku-4-5-20251001-v1:0").model.get_config()["max_tokens"]
+    assert big == config.THINKING_MAX_TOKENS and small == config.JUDGE_MAX_TOKENS

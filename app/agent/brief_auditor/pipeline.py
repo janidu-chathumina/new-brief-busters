@@ -317,11 +317,14 @@ def audit_with_stats(request: dict) -> tuple[dict, dict]:
                               diagnostics=cv_diagnostics)
         stage("assemble", s)
         # A brief its abstains already sink: decide those items instead (config.FORCE_DECISION).
+        # Its own budget, past the judge's deadline: the brief fails without it, and even the
+        # extended end (DEADLINE_SECONDS + FORCE_EXTRA_SECONDS) is far inside the 120 s limit.
         doomed = doomed_abstains(resp, items)
+        force_end = t0 + config.DEADLINE_SECONDS + config.FORCE_EXTRA_SECONDS
         if (doomed and config.FORCE_DECISION
-                and deadline - time.monotonic() > config.JUDGE_TIMEOUT + 5):
+                and force_end - time.monotonic() > config.FORCE_MIN_SECONDS):
             s = time.monotonic()
-            forced = force_decisions(doomed, findings, db, as_of, deadline, stats)
+            forced = force_decisions(doomed, findings, db, as_of, force_end, stats)
             if forced:
                 judgements.update(forced)
                 for k, j in forced.items():  # labels only, for the exam logs
@@ -377,7 +380,9 @@ def doomed_abstains(resp: dict, items: list) -> list:
                 and rec.get("text_status") == "available" and rec.get("text")):
             abstains.append(it)
     n = len(out_items)
-    if not abstains or (n - len(abstains)) / n >= config.PASS_MEAN:
+    # An abstain counts as config.ABSTAIN_BEST_CREDIT (see there for why it is 0, not 1/3).
+    best = (n - len(abstains) + len(abstains) * config.ABSTAIN_BEST_CREDIT) / n
+    if not abstains or best >= config.PASS_MEAN:
         return []
     return abstains
 
@@ -421,7 +426,7 @@ def audit(request: dict) -> dict:
                 "total", "items", "llm_calls", "judge_reply_failures", "gateway", "gateway_calls",
                 "gateway_error", "ocr_pages", "page_words", "warnings", "error", "security", "stages", "diag",
                 "cannot_verify_breakdown", "escalations", "mrh_checks", "mrh_dropped", "per_use_checks",
-                "pin_rechecks", "code_decided", "forced_decisions"
+                "pin_rechecks", "code_decided", "forced_decisions", "mrh_decisions", "forced_failed", "forced_from_lean"
             )}
             line = json.dumps({"event": "exchange_response", "request_id": rid, "stats": summary,
                                "response": resp}, ensure_ascii=False)

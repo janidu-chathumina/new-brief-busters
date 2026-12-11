@@ -101,6 +101,17 @@ def remote_invoke(req: dict) -> dict:
     return json.loads(out[start:end + 1]) if start >= 0 else {"error": out[-500:]}
 
 
+def deployed_models() -> dict[str, str]:
+    """MODEL_ID and ESCALATE_MODEL_ID as agentcore/agentcore.json sets them for the runtime."""
+    try:
+        runtimes = json.loads((ROOT / "agentcore" / "agentcore.json").read_text()).get("runtimes") or []
+    except (OSError, ValueError):
+        return {}
+    env = {e.get("name"): e.get("value") for r in runtimes for e in (r.get("envVars") or [])
+           if isinstance(e, dict)}
+    return {k: env[k] for k in ("MODEL_ID", "ESCALATE_MODEL_ID") if env.get(k)}
+
+
 def git_sha() -> str:
     """Return the short git commit id of the repo, or "nogit" if git is not available.
 
@@ -154,6 +165,12 @@ def main() -> int:
     # JUDGE_MODE: "mock" = fake judge (free, offline); "real" = Bedrock.
     os.environ.setdefault("ALLOW_FILE_URLS", "1")  # the runner reads briefs from local files
     os.environ.setdefault("JUDGE_MODE", "real" if (a.real or a.remote) else "mock")
+    if a.real:
+        # Judge with the deployed models: ESCALATE_MODEL_ID is set only in agentcore.json,
+        # so without this a --real run had no escalation and a Haiku forced step, unlike the
+        # runtime (real golden brief 11 was judged that way on 11 Dec).
+        for k, v in deployed_models().items():
+            os.environ.setdefault(k, v)
     if synthetic:
         # OCR_MODE=mock: read scanned-page text from ocr_mock.json instead of calling OCR.
         os.environ.setdefault("OCR_MODE", "mock")
