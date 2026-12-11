@@ -730,3 +730,34 @@ def test_forced_decision_takes_the_holding_checks_lean_without_a_call(monkeypatc
     j = out["1 U.S. 1"]
     assert (j.verdict, j.error_type, j.support_quote) == ("FLAGGED", "MISREPRESENTED_HOLDING", "the court held otherwise")
     assert j.confidence >= judge.config.VERIFY_MIN_CONF and not called and stats["forced_from_lean"] == 1
+
+
+def test_answer_contradicted_by_code_is_escalated(tiny_db, monkeypatch):
+    """WRONG_NAME although code proved NAME_MATCH goes to the stronger model (real golden 347 U.S. 260)."""
+    calls = []
+
+    class FakeAgent:
+        def __call__(self, prompt):
+            calls.append(prompt)
+            return '{"verdict":"FLAGGED","error_type":"WRONG_NAME","confidence":0.95,"support_quote":null,"reason":"x"}'
+
+    items, findings = setup(tiny_db)
+    assert "NAME_MATCH" in {f.code for f in findings[items[0].key]}
+    monkeypatch.setattr(config, "JUDGE_MODE", "real")
+    monkeypatch.setattr(config, "ESCALATE_MODEL_ID", "stronger-model")
+    monkeypatch.setattr(config, "ESCALATE_CONTRADICTED", True)
+    monkeypatch.setattr(config, "OUTLINE_ESCALATION", False)
+    monkeypatch.setattr(judge, "_new_agent", lambda *a, **k: FakeAgent())
+    monkeypatch.setattr(judge, "_usage", lambda _: (1, 1))
+    stats = {}
+    judge.judge_items(items, findings, tiny_db, "2020-01-01", time.monotonic() + 60, stats)
+    assert stats.get("escalations") == 1 and len(calls) == 2
+
+
+def test_code_backs_a_consistent_check_only_with_the_quote_in_the_majority(tiny_db):
+    it = find_items(doc_of("“A contract signed under economic duress is voidable, not void.” "
+                           "Harlow v. Benning, 412 Dun. Rep. 3d 218, 221."), tiny_db)[0]
+    f = run_checks(it, tiny_db, "2020-01-01")
+    assert judge._code_backs_consistent(it, f, "A contract signed under economic duress is voidable, not void.", tiny_db)
+    assert not judge._code_backs_consistent(it, f, "I would hold that acceptance of rent never waives a breach.", tiny_db)
+    assert not judge._code_backs_consistent(it, f, "words that are not in the ruling at all", tiny_db)

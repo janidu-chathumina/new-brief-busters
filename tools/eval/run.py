@@ -53,7 +53,9 @@ SETS = {"synthetic": Path(__file__).parent / "synthetic",
         "fixtures": ROOT / "fixtures",
         # Pramod's 20 golden briefs (tests/golden/README.md); git-ignored, event-use only.
         "golden": ROOT / "tests" / "golden" / "local",
-        "golden-real": ROOT / "tests" / "golden" / "real"}
+        "golden-real": ROOT / "tests" / "golden" / "real",
+        # Overfitting check: briefs citing only rulings no other set uses (tests/golden/holdout/README.md).
+        "golden-holdout": ROOT / "tests" / "golden" / "holdout"}
 # The golden set has no database of its own: it uses the practice one.
 PRACTICE_DB = SETS["practice"] / "case-database" / "cases.jsonl"
 # USD per 1M tokens (input, output). TODO: fill from the Bedrock pricing page on Day 1.

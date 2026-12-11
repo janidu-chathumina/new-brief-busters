@@ -77,6 +77,9 @@ ESCALATE_BELOW = 0.70          # escalate when the first judgement's confidence 
 # Also escalate every CANNOT_VERIFY, whatever its confidence: an abstain at exactly 0.70 was
 # never asked again (real golden brief 29).
 ESCALATE_CANNOT_VERIFY = os.environ.get("ESCALATE_CANNOT_VERIFY", "1") != "0"
+# Also escalate an answer that code contradicts (a WRONG_NAME after NAME_MATCH, a MISQUOTE on an
+# exact quote, an OVERRULED on a rule the index found left in force): decide would drop it anyway.
+ESCALATE_CONTRADICTED = os.environ.get("ESCALATE_CONTRADICTED", "1") != "0"
 # Escalation on a long ruling first shows the stronger model a numbered outline of the ruling
 # and lets it pick the sections to read: word-matched passages miss a holding the brief states
 # in other words (real golden brief 28, 347 U.S. 260: 40,000 characters, support not shown).
@@ -546,6 +549,9 @@ FLAG_MIN_CONF = 0.60
 # 0.85: in every exam log up to 11 Dec 09:33 the only CONSISTENT answer in [0.85, 0.90) was exam
 # brief 28, 347 U.S. 260 (0.88), an abstain on a ruling with text (see OUTLINE_ESCALATION).
 MRH_CONSISTENT_VERIFY_MIN_CONF = float(os.environ.get("MRH_CONSISTENT_VERIFY_MIN_CONF", "0.85"))
+# A CONSISTENT check below that bar still gives VERIFIED when code backs it (no proven error,
+# the check's quote found in the court's own opinion).
+MRH_CONSISTENT_BACKED_MIN_CONF = float(os.environ.get("MRH_CONSISTENT_BACKED_MIN_CONF", "0.75"))
 # A brief passes when its mean item score is at least PASS_MEAN, and the exam's accuracy is
 # the share of briefs that pass. Every answer key we have (golden, practice, synthetic,
 # fixtures: about 400 items) expects CANNOT_VERIFY only when the ruling text is unavailable.
