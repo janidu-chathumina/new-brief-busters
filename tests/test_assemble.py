@@ -501,3 +501,15 @@ def test_dissent_rule_stated_as_holding_uses_the_majority_rule_as_evidence(tiny_
     entry = build_response([item], {item.key: f}, {item.key: j}, tiny_db, "2020-01-01", doc)["items"][0]
     assert entry["error_type"] == "MISREPRESENTED_HOLDING"
     assert entry["evidence"].startswith("We hold that a landlord who accepts rent")
+
+
+def test_a_missing_quote_in_another_use_still_supports_a_model_misquote():
+    """A case cited twice: one quote word for word, the other not in the ruling. The model's
+    MISQUOTE stands (exam brief 17, 386 Dun. Rep. 3d 603: MISQUOTE in seven runs, then
+    CANNOT_VERIFY when the exact use hid the missing one). A model VERIFIED is no longer
+    vetoed by the missing quote alone."""
+    from brief_auditor.datatypes import CitationItem
+    it = CitationItem(key="386 Dun. Rep. 3d 603", uses=[], record={"text_status": "available", "text": "x"})
+    f = [Finding("NAME_MATCH", ""), Finding("PAGE_OK", ""), Finding("QUOTE_EXACT", ""), Finding("QUOTE_NOT_FOUND", "")]
+    assert decide(it, f, Judgement("FLAGGED", "MISQUOTE", None, 0.95, ""))[:2] == ("FLAGGED", "MISQUOTE")
+    assert decide(it, f, Judgement("VERIFIED", None, None, 0.95, ""))[0] == "VERIFIED"

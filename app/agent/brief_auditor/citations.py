@@ -362,7 +362,10 @@ def _quote_after_span(text: str, end: int) -> tuple[str, int] | None:
 # A sentence end for cutting the context: a lowercase word of 3+ letters, a closing ")" or a
 # digit (a pin: "220. The"), then ".!?", optional closing marks, space, and a capital or an
 # opening quote mark. "v.", "Inc.", "Co." and "U.S." do not count.
-_CLAIM_END_RE = re.compile(r"(?:\b[a-z]{3,}|[)\d])[.!?][\"'”’)\]]*\s+(?=[A-Z“\"])")
+# "ex rel." and "et seq." are abbreviations, not sentence ends: "See Ex rel. Accardi v. ..."
+# ended a sentence at "rel.", so the claim two sentences back fell out of the window (exam
+# brief 28, 347 U.S. 260: the judge saw only "When it fails to do so ...").
+_CLAIM_END_RE = re.compile(r"(?:\b(?!(?:rel|seq)\.)[a-z]{3,}|[)\d])[.!?][\"'”’)\]]*\s+(?=[A-Z“\"])")
 
 
 def _context_span(text: str, start: int, after_pins: int, lo: int) -> tuple[int, int]:
@@ -761,6 +764,7 @@ def find_uses(doc: BriefDoc, db: CaseDB) -> list[CitationUse]:
     prev_after = None  # offset after the previous citation's pins (its quote lead-in starts there)
     prev_parens = 0  # end of the previous citation's parentheticals (a quote there is its own)
     prev_quote_end = 0  # end of the quote the previous citation introduced ("held: “...”"), if any
+    prev_quote_text = None  # that quote's words
     prev_cs = 0  # context start of the previous citation (shared by a string citation)
     prev_ce = 0  # context end of the previous citation (follow-on sentences extend it)
     taken: set = set()  # block quotes already given to a citation (E18)
@@ -802,6 +806,18 @@ def find_uses(doc: BriefDoc, db: CaseDB) -> list[CitationUse]:
         quote = (_block_quote(doc, start, after_pins, prev_end, taken)
                  or _quote_near(text, start, after_pins, max(prev_end, prev_parens, prev_quote_end),
                                 prev_after, qa, paragraph_start, caption_start))
+        # A quote the previous citation introduced that ends right before this citation is
+        # also this citation's when this ruling holds the words: "Miranda v. Arizona 384 U.S.
+        # 436 `As Mr. Justice Brandeis once observed: "..." Olmstead v. United States, 277
+        # U.S. 438, 485 (dissenting opinion)" (exam brief 28). The trailing citation is where
+        # the words come from; without the quote it was judged on its bare citation
+        # (CANNOT_VERIFY) after nine runs of MISQUOTE. Only words found (exact or altered) in
+        # this ruling are taken, so another case's quote never becomes a QUOTE_NOT_FOUND here.
+        if (not quote and prev_quote_text and prev_quote_end <= start
+                and re.fullmatch(r"[\s\"”'’`.,]*" + (re.escape(name) if name else "") + r"[\s,]*",
+                                 text[prev_quote_end:start])
+                and _ruling_holds(db, volume, rep_clean, first, prev_quote_text, pins)):
+            quote = prev_quote_text
         # A directly attached quotation can begin before the paragraph break.
         if quote and not qa and cs > lo:
             printed_quote = list(_QUOTE_RE.finditer(text, lo, start))
@@ -814,6 +830,7 @@ def find_uses(doc: BriefDoc, db: CaseDB) -> list[CitationUse]:
 
         # The quote this citation introduces belongs to it.
         prev_quote_end = qa[1] if qa and quote == qa[0] else 0
+        prev_quote_text = qa[0] if prev_quote_end else None
         ce = min(limit, max(ce, prev_quote_end))
         uses.append(CitationUse(
             key=key, volume=volume, reporter=rep_clean, first_page=first, pins=pins,
@@ -834,6 +851,16 @@ def find_uses(doc: BriefDoc, db: CaseDB) -> list[CitationUse]:
         prev_parens = _parens_end(text, after_pins)
         prev_cs, prev_ce = cs, ce
     return sorted(uses + _id_uses(text, uses) + _short_uses(text, uses), key=lambda u: u.start)
+
+
+def _ruling_holds(db: CaseDB, volume: int, reporter: str, page: int, quote: str, pins: list[int]) -> bool:
+    """True when the ruling at this citation holds the quoted words, exactly or altered."""
+    from .checks import locate_quote  # checks imports this module
+    rec = db.lookup(volume, reporter, page)
+    if not rec or rec.get("text_status") != "available" or not rec.get("text"):
+        return False
+    found = locate_quote(db, rec, quote, pins, reporter=reporter)
+    return bool(found) and found[0] in ("QUOTE_EXACT", "QUOTE_ALTERED")
 
 
 # A short form that repeats the citation just before it: "Id.", "Id. at 548", "id. at 9".

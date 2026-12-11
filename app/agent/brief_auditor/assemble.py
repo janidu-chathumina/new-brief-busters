@@ -92,6 +92,11 @@ def decide(item: CitationItem, f: list[Finding], j: Judgement | None,
     # stronger one: "401 Dun. Rep. 3d 540" lost a 0.99 VERIFIED that way. A quote proven
     # word for word is the better evidence about the same case, so the veto is dropped.
     # (Only the veto: an altered or key-word-changed quote still flags MISQUOTE below.)
+    # c_all keeps every finding: the veto drop is only for VERIFIED. When the model itself
+    # says MISQUOTE, the use whose quote is not in the ruling is what supports it (see
+    # SUPPORTED_BY): exam brief 17's 386 Dun. Rep. 3d 603 was FLAGGED MISQUOTE in seven
+    # runs in a row and became CANNOT_VERIFY at 01:30 on 11 Dec when this drop hid it.
+    c_all = c
     if "QUOTE_EXACT" in c and "QUOTE_NOT_FOUND" in c:
         c = c - {"QUOTE_NOT_FOUND"}
     # These two certainties come from the ITEM too, so a lost finding (a crashed check)
@@ -130,7 +135,7 @@ def decide(item: CitationItem, f: list[Finding], j: Judgement | None,
         # Only code may say FABRICATED_CASE (the model sees a record, so the case exists).
         if et not in config.ERROR_TYPES or et == "FABRICATED_CASE":
             return "CANNOT_VERIFY", None, 0.5
-        contradicted = bool(c & CONTRADICTED_BY.get(et, set())) and not (c & SUPPORTED_BY.get(et, set()))
+        contradicted = bool(c & CONTRADICTED_BY.get(et, set())) and not (c_all & SUPPORTED_BY.get(et, set()))
         # MISQUOTE needs quoted words tied to this case. With no quote finding at all, the
         # model read another case's quote from the context: not trusted (a false FLAGGED
         # costs 0.5).

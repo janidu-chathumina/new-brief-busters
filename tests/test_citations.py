@@ -652,3 +652,29 @@ def test_bare_signal_paragraph_takes_the_claim_before_it(tiny_db):
     assert "accepts rent waives" in find_uses(doc_of(t), tiny_db)[0].context
     t = "Tenants keep the lease.\nThe court in Harlow v. Benning, 412 Dun. Rep. 3d 218, 220 (2019) agreed."
     assert "Tenants keep" not in find_uses(doc_of(t), tiny_db)[0].context
+
+
+def test_trailing_citation_shares_a_quote_its_ruling_holds(tiny_db):
+    """"A, ... `As the court once observed: “...”' B, ..." : the quote A introduced is also
+    B's when B's ruling holds the words (exam brief 28: Miranda quoting the Olmstead
+    dissent, then the Olmstead citation). A trailing ruling without the words gets no quote,
+    so another case's quote never turns into a QUOTE_NOT_FOUND."""
+    from brief_auditor.citations import find_uses
+    q = "A party seeking an injunction must show irreparable harm."
+    t = (f"Harlow v. Benning, 412 Dun. Rep. 3d 218 (2019) `As the court once observed: “{q}”\n"
+         "Tallis v. Greenway Holdings, LLC, 96 Dun. App. 310, 310 (2017).")
+    uses = {u.key: u for u in find_uses(doc_of(t), tiny_db)}
+    assert uses["412 Dun. Rep. 3d 218"].quote == q
+    assert uses["96 Dun. App. 310"].quote == q
+    t = (f"Harlow v. Benning, 412 Dun. Rep. 3d 218 (2019) `As the court once observed: “{q}”\n"
+         "Vance v. Pryor, 440 Dun. Rep. 3d 3 (2025).")
+    assert [u.quote for u in find_uses(doc_of(t), tiny_db) if u.key.startswith("440")] == [None]
+
+
+def test_ex_rel_is_not_a_sentence_end(tiny_db):
+    """"See Ex rel. Harlow v. ..." keeps the claim two sentences back (exam brief 28,
+    347 U.S. 260: the claim fell out when "rel." ended a sentence)."""
+    from brief_auditor.citations import find_uses
+    t = ("An agency must observe the rules it has established. When it fails to do so, its action "
+         "cannot stand. See Ex rel. Harlow v. Benning 412 Dun. Rep. 3d 218 [2019].")
+    assert "observe the rules" in find_uses(doc_of(t), tiny_db)[0].context
