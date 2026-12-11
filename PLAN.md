@@ -27,7 +27,7 @@ are run by a person from ~/environment/shared, never by the AI.
    shape check
    pipeline.py runs 1-7 in order. main.py is the entrypoint.
    The test score tools are tools/eval/scorer.py and run.py.
-   Chat mode (judged exam): single_check.py, memory.py, chat.py, tools/chat_local.py,
+   Chat mode (judged exam): single_check.py, app/agent/memory/session.py, chat.py, tools/chat_local.py,
    main.py routing, the Lambda check_citation tool, the Memory resource and the
    two-session test.
 
@@ -48,11 +48,12 @@ app/agent/pyproject.toml; ARM64 wheels only)
 app/agent/main.py       entrypoint (replaces the template's main.py)
 app/agent/pyproject.toml runtime dependencies (edited by hand, never by the AI)
 app/agent/data/cases.jsonl the real database: deployed, never committed
-app/agent/parse.py, model/, memory/  template files: keep them, we do not use them
+app/agent/parse.py, model/  unused template files
+app/agent/memory/session.py  AgentCore Memory session manager configuration
 app/agent/brief_auditor/__init__.py, datatypes.py, config.py, textnorm.py,
 fetch.py, extract.py, casedb.py, citations.py, checks.py, judge.py,
 gateway.py, assemble.py, pipeline.py,
-single_check.py, memory.py, chat.py   (chat mode, judged exam)
+single_check.py, chat.py   (chat mode, judged exam)
 gateway/                Lambda for the Gateway tool
 deploy/runtime-settings.md  libraries, env vars, tag, role permissions
 tools/eval/scorer.py, run.py, synth.py   test score + fake briefs
@@ -139,18 +140,14 @@ telling the team.
   [{code, detail}], case {case_id, case_name, court, date_filed, citations,
   text_status} when found. Not a citation -> {citation, error}. VERIFIED or FLAGGED
   without evidence (except FABRICATED_CASE) -> CANNOT_VERIFY.
-- memory.memory_id() -> str: env MEMORY_<NAME>_ID (set by agentcore deploy), else
-  MEMORY_ID; "" = Memory off. memory.actor_id(payload) -> actor_id/actorId/user_id/userId
-  from the payload, else config.DEFAULT_ACTOR_ID ("default"), so every exam session
-  reaches the same actor. memory.recall(actor, query) -> str ("- note" lines, or ""):
-  long-term records (RetrieveMemoryRecords) AND the actor's recent events (ListSessions
-    + ListEvents, newest sessions first), ranked by word overlap with the query, capped in
-      size, within MEMORY_TIMEOUT. memory.remember(actor, session_id, user_text,
-      answer_text) -> bool: CreateEvent with the USER and ASSISTANT texts. Both never raise.
-- chat.stream(payload, context) -> async generator of text chunks: session ID from
-  context, actor, recall, this session's Strands agent (LRU cache CHAT_CACHE_SIZE,
-  SlidingWindowConversationManager CHAT_WINDOW), yield the text, apology on error, then
-  remember. Tools: audit_brief(brief_url, as_of) (pipeline.audit), check_citation and
+- memory/session.py gets the stable actor ID (payload actor_id/actorId/user_id/userId,
+  else DEFAULT_ACTOR_ID) and builds AgentCoreMemorySessionManager from MEMORY_<NAME>_ID
+  or MEMORY_ID. The SDK saves messages, restores the current session, and retrieves
+  extracted records from /users/{actorId}/facts.
+- chat.stream(payload, context) is an async generator of text chunks. It passes the SDK
+  manager to the Strands agent for this actor and session, with an LRU cache
+  (CHAT_CACHE_SIZE) and bounded history (CHAT_WINDOW). Tools include audit_brief(brief_url,
+  as_of) (pipeline.audit), check_citation and
   lookup_citations (the Gateway's MCP tools if a Gateway URL is set, else local copies).
 - gateway/lambda_function.py serves two tools: lookup_citations and check_citation
   (single_check.check_citation).
@@ -260,10 +257,7 @@ Sections by topic. Nobody hard-codes these numbers elsewhere.
 - Output: ERROR_TYPES, ERROR_PRIORITY, EVIDENCE_MIN_CHARS=12, INJECTION_RE,
   TOKEN_RE, OVERRULED_EVIDENCE_FROM="overruling", WRONG_NAME_EVIDENCE="caption".
 - Chat and Memory: CHAT_MODEL_ID (default MODEL_ID), CHAT_MAX_TOKENS=1500,
-  CHAT_WINDOW=10, CHAT_CACHE_SIZE=128, DEFAULT_ACTOR_ID="default",
-  MEMORY_SESSIONS_TO_SCAN=5, MEMORY_EVENTS_PER_SESSION=20, MEMORY_RECORDS_TOP_K=5,
-  MEMORY_NAMESPACE_PATH="/", MEMORY_SNIPPETS=8, MEMORY_CONTEXT_CHARS=2000,
-  MEMORY_SAVE_CHARS=4000, MEMORY_TIMEOUT=4.
+  CHAT_WINDOW=10, CHAT_CACHE_SIZE=128, DEFAULT_ACTOR_ID="default", MEMORY_RECORDS_TOP_K=5.
 
 ## 11. Hard rules
 - Request object -> the entrypoint RETURNS one JSON object. No streaming, no text

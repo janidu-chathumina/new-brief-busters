@@ -712,11 +712,14 @@ CHAT_CACHE_SIZE = 128          # chat agents kept in memory, one per session (LR
 # The exam sends no user or actor ID, so every chat without one uses this fixed actor,
 # so a fact told in one session can be found in the next session (new session ID each time).
 DEFAULT_ACTOR_ID = os.environ.get("DEFAULT_ACTOR_ID", "default")
-MEMORY_SESSIONS_TO_SCAN = 5    # recent sessions of the actor whose events we read
-MEMORY_EVENTS_PER_SESSION = 20 # events read per session
-MEMORY_RECORDS_TOP_K = 5       # long-term records asked for (semantic search)
-MEMORY_NAMESPACE_PATH = os.environ.get("MEMORY_NAMESPACE_PATH", "/")  # search all namespaces
-MEMORY_SNIPPETS = 8            # best-matching notes put in front of the user's message
-MEMORY_CONTEXT_CHARS = 2000    # max size of those notes (keeps each turn small for traces)
-MEMORY_SAVE_CHARS = 4000       # max size of one saved message (an audit answer can be long)
-MEMORY_TIMEOUT = 4             # seconds for the whole recall; on timeout we answer without it
+MEMORY_RECORDS_TOP_K = 5       # semantic records requested from the actor's facts namespace
+MEMORY_CONNECT_TIMEOUT = 2     # seconds per SDK connection attempt
+MEMORY_READ_TIMEOUT = 3        # seconds per SDK response read
+MEMORY_MAX_ATTEMPTS = 2        # initial request and at most one standard SDK retry
+MEMORY_RECENT_EVENTS_FALLBACK = os.environ.get("MEMORY_RECENT_EVENTS_FALLBACK", "0") == "1"
+MEMORY_SESSION_LIST_LIMIT = 50
+MEMORY_RECENT_SESSIONS = 5
+MEMORY_EVENTS_PER_SESSION = 20
+MEMORY_RECENT_NOTES = 4
+MEMORY_RECENT_NOTE_CHARS = 400
+MEMORY_RECENT_TIMEOUT = 3      # seconds for the whole recent-event recall; on timeout, no notes

@@ -40,6 +40,10 @@
           "value": "global.anthropic.claude-sonnet-5-5"
         },
         {
+          "name": "MEMORY_RECENT_EVENTS_FALLBACK",
+          "value": "1"
+        },
+        {
           "name": "MRH_CONSISTENT_VERIFY_MIN_CONF",
           "value": "0.85"
         }
