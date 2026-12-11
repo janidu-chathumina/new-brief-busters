@@ -869,9 +869,18 @@ def code_decides(findings: list[Finding]) -> bool:
       needs an overruling finding, and every other type ranks lower);
     - OVERRULE_CONFIRMED (the whole case overruled) with a matching name: OVERRULED for a
       VERIFIED or FLAGGED reply; only a CANNOT_VERIFY reply would have lost it.
+    - a quote found word for word on another page than the pin (or a pin past the last
+      page), or quoted from a dissent the brief does not name as one (IN_DISSENT), with a
+      matching name, no overruling finding and no quote problem (altered, not found,
+      ellipsis): code_verdict gives WRONG_PAGE or MISREPRESENTED_HOLDING. A reply can only
+      lose it (VERIFIED is vetoed by the hard error, CANNOT_VERIFY abstains), and every
+      higher type is ruled out above.
     Why: in the exam logs of 10-11 Dec the final answer equalled the code answer for 359
     of 365 judged items where code flagged; these calls only cost money and time (Cost is
-    33% of the score). The other 6 were not proven cases like these.
+    33% of the score). The other 6 were not proven cases like these. The page and dissent
+    cases: 29 of 29 WRONG_PAGE and 22 of 22 MISREPRESENTED_HOLDING on the practice, golden,
+    synthetic and fixture sets and the hand-checked exam answers, and code_verdict's
+    answer scored 1.0 with valid evidence on every local one.
     """
     c = codes(findings)
     if c & {"NOT_FOUND", "UNAVAILABLE", "CHECK_ERROR"}:
@@ -883,7 +892,17 @@ def code_decides(findings: list[Finding]) -> bool:
         return False
     if misquote:
         return not c & (_JUDGE_OVERRULE | {"OVERRULE_CONFIRMED"})
-    return "OVERRULE_CONFIRMED" in c
+    if "OVERRULE_CONFIRMED" in c:
+        return True
+    if c & (_JUDGE_OVERRULE | _QUOTE_DOUBT):
+        return False
+    wrong_page = "QUOTE_EXACT" in c and bool(c & {"PAGE_MISMATCH", "PIN_OUT_OF_RANGE"})
+    return wrong_page or "IN_DISSENT" in c
+
+
+# Quote findings that leave a MISQUOTE (which outranks WRONG_PAGE) open for the judge.
+_QUOTE_DOUBT = {"QUOTE_ALTERED", "QUOTE_KEYWORD_CHANGE", "QUOTE_NOT_FOUND", "QUOTE_ELLIPSIS",
+                "ELLIPSIS_DROPS_LIMIT"}
 
 
 def code_verdict(findings: list[Finding]) -> tuple[str, str | None, float]:

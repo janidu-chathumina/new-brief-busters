@@ -534,7 +534,31 @@ def test_code_decides_only_what_no_reply_can_change():
     assert {decide(it, ov, j)[:2] for j in replies if j.verdict != "CANNOT_VERIFY"} == {decide(it, ov, None)[:2]}
     assert not code_decides([Finding("NAME_MISMATCH", "", score=0.6), Finding("PAGE_OK", "")])
     assert not code_decides(kw + [Finding("OVERRULE_CANDIDATE", "")])
-    assert not code_decides([Finding("NAME_MATCH", ""), Finding("QUOTE_EXACT", ""), Finding("PAGE_MISMATCH", "")])
+
+
+def test_code_decides_a_proven_wrong_page_or_dissent_quote():
+    """An exact quote on another page, or a dissent quoted as the holding, is answered by
+    code: a FLAGGED reply gives the same answer and a VERIFIED or CANNOT_VERIFY reply only
+    loses it. With a quote problem or an overruling finding the model is still asked."""
+    from brief_auditor.assemble import decide
+    from brief_auditor.checks import code_decides
+    from brief_auditor.datatypes import CitationItem, Finding, Judgement
+    it = CitationItem(key="1 X 1", uses=[], record={"text_status": "available", "text": "x"})
+    name, exact = Finding("NAME_MATCH", ""), Finding("QUOTE_EXACT", "")
+    cases = {"WRONG_PAGE": [name, exact, Finding("PAGE_MISMATCH", "")],
+             "MISREPRESENTED_HOLDING": [name, exact, Finding("PAGE_OK", ""), Finding("IN_DISSENT", "")]}
+    for et, f in cases.items():
+        assert code_decides(f) and decide(it, f, None)[:2] == ("FLAGGED", et)
+        for reply in config.ERROR_TYPES:
+            if reply not in ("FABRICATED_CASE", "OVERRULED"):
+                got = decide(it, f, Judgement("FLAGGED", reply, None, 0.95, ""))[:2]
+                assert got in {("FLAGGED", et), ("CANNOT_VERIFY", None)}
+    assert code_decides([name, exact, Finding("PIN_OUT_OF_RANGE", "")])
+    page = cases["WRONG_PAGE"]
+    for extra in ("QUOTE_NOT_FOUND", "QUOTE_ALTERED", "QUOTE_ELLIPSIS", "ELLIPSIS_DROPS_LIMIT",
+                  "OVERRULE_CANDIDATE", "OVERRULED_IN_PART", "NAME_UNSURE"):
+        assert not code_decides(page + [Finding(extra, "")]), extra
+    assert not code_decides([name, Finding("PAGE_MISMATCH", "")])  # no exact quote: the judge decides
 
 
 def _forced_setup(monkeypatch, reply):
