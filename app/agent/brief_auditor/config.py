@@ -110,6 +110,42 @@ def model_takes_temperature(model_id: str) -> bool:
     return any(fam in (model_id or "") for fam in TEMPERATURE_MODELS)
 
 
+# Effort ("low" ... "max") per kind of call, for models that think before answering (Sonnet 5.5,
+# Haiku 5.5: every model that no longer takes temperature). Lower effort = fewer thinking tokens
+# (billed as output) and a faster answer. "" = the model's own default (Sonnet 5.5: high, Haiku
+# 5.5: medium), which is what every run before 11 Dec used. Never sent to Haiku 4.5 (it rejects
+# the field). Any other value counts as "". Change only after an eval run shows the score holds.
+EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
+
+
+def _effort(name: str) -> str:
+    value = os.environ.get(name, "").strip().lower()
+    return value if value in EFFORT_LEVELS else ""
+
+
+JUDGE_EFFORT = _effort("JUDGE_EFFORT")          # MODEL_ID calls: judge, per-use, pin recheck, keepalive
+ESCALATE_EFFORT = _effort("ESCALATE_EFFORT")    # escalation and forced decisions (ESCALATE_MODEL_ID)
+OUTLINE_EFFORT = _effort("OUTLINE_EFFORT")      # outline pick: only chooses section numbers ("low" is the first test)
+MRH_CHECK_EFFORT = _effort("MRH_CHECK_EFFORT")  # MISREPRESENTED_HOLDING double-check
+
+
+def model_takes_effort(model_id: str) -> bool:
+    """True for the thinking models that take `effort` (the ones without temperature)."""
+    return not model_takes_temperature(model_id)
+
+
+# PROMPT_CACHE itself is set further below, with the other Bedrock caching notes: "1" only
+# works when the system prompt is at least the model's minimum. Haiku 4.5 needs 4,096 tokens,
+# so our ~1,200-token judge prompt never caches there (no harm, no saving); Sonnet 5.5 and
+# Haiku 5.5 need only 512, so caching those models' calls (escalation, outline, holding check,
+# and the judge itself if MODEL_ID is ever switched to one of them) does help.
+
+# HTTP connections the one shared Bedrock client keeps open (llm._bedrock_client). Up to
+# JUDGE_MAX_WORKERS items run at once, each possibly with a per-use call beside it; botocore's
+# default of 10 would close and reopen connections under that load.
+BEDROCK_MAX_POOL_CONNECTIONS = 32
+
+
 # Gateway: "on" uses AGENTCORE_GATEWAY_<NAME>_URL when set; "off" forces the local index.
 # "on" by default because Gateway tool calls are what the Architecture score (15%) counts.
 GATEWAY_MODE = os.environ.get("GATEWAY_MODE", "on")
@@ -154,6 +190,14 @@ JUDGE_MAX_WORKERS = 8
 JUDGE_MAX_TOKENS = int(os.environ.get("JUDGE_MAX_TOKENS", "1200"))
 # Cap for models that think first (no temperature: Sonnet 5.5); see judge._new_agent.
 THINKING_MAX_TOKENS = int(os.environ.get("THINKING_MAX_TOKENS", "4000"))
+# Bedrock prompt caching of the system prompt (and the tool schema before it). Off by default:
+# Haiku 4.5 caches only prefixes of 4,096+ tokens (ours is ~1,700, so nothing is cached), and
+# whether the leaderboard prices cache reads below plain input is not known. Turn on with
+# PROMPT_CACHE=1 for an A/B run; the cache counters are already added to input tokens.
+PROMPT_CACHE = os.environ.get("PROMPT_CACHE", "0") == "1"
+# Forced decisions (doomed briefs only) ask the stronger model this many times in parallel;
+# VERIFIED needs every answer to agree (judge.force_decisions).
+FORCE_SAMPLES = int(os.environ.get("FORCE_SAMPLES", "2"))
 # Tries per judge call. Retries wait a bit longer each time (Bedrock throttling, trap 14).
 JUDGE_RETRIES = 3
 PROMPT_MAX_BYTES = 16_000      # Strands logs each turn; > 25 KB breaks the evaluator's trace
@@ -734,11 +778,14 @@ CHAT_CACHE_SIZE = 128          # chat agents kept in memory, one per session (LR
 # The exam sends no user or actor ID, so every chat without one uses this fixed actor,
 # so a fact told in one session can be found in the next session (new session ID each time).
 DEFAULT_ACTOR_ID = os.environ.get("DEFAULT_ACTOR_ID", "default")
-MEMORY_SESSIONS_TO_SCAN = 5    # recent sessions of the actor whose events we read
-MEMORY_EVENTS_PER_SESSION = 20 # events read per session
-MEMORY_RECORDS_TOP_K = 5       # long-term records asked for (semantic search)
-MEMORY_NAMESPACE_PATH = os.environ.get("MEMORY_NAMESPACE_PATH", "/")  # search all namespaces
-MEMORY_SNIPPETS = 8            # best-matching notes put in front of the user's message
-MEMORY_CONTEXT_CHARS = 2000    # max size of those notes (keeps each turn small for traces)
-MEMORY_SAVE_CHARS = 4000       # max size of one saved message (an audit answer can be long)
-MEMORY_TIMEOUT = 4             # seconds for the whole recall; on timeout we answer without it
+MEMORY_RECORDS_TOP_K = 5       # semantic records requested from the actor's facts namespace
+MEMORY_CONNECT_TIMEOUT = 2     # seconds per SDK connection attempt
+MEMORY_READ_TIMEOUT = 3        # seconds per SDK response read
+MEMORY_MAX_ATTEMPTS = 2        # initial request and at most one standard SDK retry
+MEMORY_RECENT_EVENTS_FALLBACK = os.environ.get("MEMORY_RECENT_EVENTS_FALLBACK", "0") == "1"
+MEMORY_SESSION_LIST_LIMIT = 50
+MEMORY_RECENT_SESSIONS = 5
+MEMORY_EVENTS_PER_SESSION = 20
+MEMORY_RECENT_NOTES = 4
+MEMORY_RECENT_NOTE_CHARS = 400
+MEMORY_RECENT_TIMEOUT = 3      # seconds for the whole recent-event recall; on timeout, no notes

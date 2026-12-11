@@ -790,6 +790,16 @@ def find_uses(doc: BriefDoc, db: CaseDB) -> list[CitationUse]:
             rec0 = db.lookup(volume, rep_clean, first)
             if rec0 and printed in rec0.get("citations", []):
                 key = printed
+        # A reporter printed with a stray space ("398 F. 3d 1201" for the ruling's 398 F.3d 1201,
+        # exam brief 32) is keyed as the ruling's own citation: only whitespace differs, and a
+        # key the grader cannot match loses the item and costs half a point as an extra.
+        rec_k = db.lookup(volume, rep_clean, first)
+        if rec_k:
+            squeezed = re.sub(r"\s+", "", key)
+            for c in rec_k.get("citations", []):
+                if c != key and re.sub(r"\s+", "", c) == squeezed:
+                    key = c
+                    break
         # What the brief says about this case: never the previous citation or its quote.
         lo = max(prev_end, prev_quote_end, start - 600)
         floor = max(lo, min(paragraph_start, caption_start or start))
