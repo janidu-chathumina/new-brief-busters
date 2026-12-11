@@ -28,6 +28,7 @@ import json
 import logging
 import os
 import re
+import threading
 import unicodedata
 from bisect import bisect_left, bisect_right
 from collections import Counter
@@ -690,6 +691,8 @@ def _render(page, clip) -> bytes:
     """
     import pymupdf
     kw = {"clip": pymupdf.Rect(clip)} if clip else {}
+    if config.OCR_GRAYSCALE:
+        kw["colorspace"] = pymupdf.csGRAY
     png = page.get_pixmap(dpi=config.OCR_DPI, **kw).tobytes("png")
     if len(png) <= config.OCR_MAX_IMAGE_BYTES:
         return png
@@ -735,6 +738,24 @@ def _ocr(png: bytes, page_no: int, doc_sha: str) -> str:
     return _ocr_vision(png)
 
 
+_textract_lock = threading.Lock()
+_textract = None
+
+
+def _textract_client():
+    """One Textract client per process, made once (boto3 clients are thread-safe to use).
+
+    Why: a client made in each OCR thread cost about 1.1 s per page on a cold start, and
+    boto3's default session is not safe to create clients from in several threads at once.
+    """
+    global _textract
+    with _textract_lock:
+        if _textract is None:
+            import boto3
+            _textract = boto3.client("textract", region_name=config.AWS_REGION)
+        return _textract
+
+
 def _ocr_textract(png: bytes) -> str:
     """OCR one image with Amazon Textract (detect_document_text, a quick one-shot call).
 
@@ -743,9 +764,7 @@ def _ocr_textract(png: bytes) -> str:
     Why Textract first: it is made for printed documents, is fast and cheap, and
     `textract:*` is allowed in the event's policy.
     """
-    import boto3
-    client = boto3.client("textract", region_name=config.AWS_REGION)
-    resp = client.detect_document_text(Document={"Bytes": png})
+    resp = _textract_client().detect_document_text(Document={"Bytes": png})
     try:
         strikes = strike_lines(png)
     except Exception as e:  # a strike check problem must not lose the page text

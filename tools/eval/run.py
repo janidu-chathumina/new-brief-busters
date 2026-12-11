@@ -53,7 +53,9 @@ SETS = {"synthetic": Path(__file__).parent / "synthetic",
         "fixtures": ROOT / "fixtures",
         # Pramod's 20 golden briefs (tests/golden/README.md); git-ignored, event-use only.
         "golden": ROOT / "tests" / "golden" / "local",
-        "golden-real": ROOT / "tests" / "golden" / "real"}
+        "golden-real": ROOT / "tests" / "golden" / "real",
+        # Overfitting check: briefs citing only rulings no other set uses (tests/golden/holdout/README.md).
+        "golden-holdout": ROOT / "tests" / "golden" / "holdout"}
 # The golden set has no database of its own: it uses the practice one.
 PRACTICE_DB = SETS["practice"] / "case-database" / "cases.jsonl"
 # USD per 1M tokens (input, output). TODO: fill from the Bedrock pricing page on Day 1.
@@ -165,10 +167,12 @@ def main() -> int:
     # JUDGE_MODE: "mock" = fake judge (free, offline); "real" = Bedrock.
     os.environ.setdefault("ALLOW_FILE_URLS", "1")  # the runner reads briefs from local files
     os.environ.setdefault("JUDGE_MODE", "real" if (a.real or a.remote) else "mock")
-    if a.real:
+    if os.environ["JUDGE_MODE"] == "real" and not a.remote:
         # Judge with the deployed models: ESCALATE_MODEL_ID is set only in agentcore.json,
-        # so without this a --real run had no escalation and a Haiku forced step, unlike the
-        # runtime (real golden brief 11 was judged that way on 11 Dec).
+        # so without this a real run had no escalation and a Haiku forced step, unlike the
+        # runtime (real golden brief 11 was judged that way on 11 Dec). Also for
+        # JUDGE_MODE=real set in the shell, not only --real: that run had golden briefs 1
+        # and 19 fail (no escalation) while the deployed settings passed both.
         for k, v in deployed_models().items():
             os.environ.setdefault(k, v)
     if synthetic:

@@ -35,7 +35,9 @@ HARD_ERRORS = {"NAME_MISMATCH", "PAGE_MISMATCH", "PIN_OUT_OF_RANGE", "QUOTE_KEYW
 # A model FLAGGED of these types is not trusted when code proved the opposite fact.
 # Example: the model says MISQUOTE, but code found the quote word for word (QUOTE_EXACT).
 CONTRADICTED_BY = {"MISQUOTE": {"QUOTE_EXACT"}, "WRONG_PAGE": {"PAGE_OK"},
-                   "WRONG_NAME": {"NAME_MATCH"}}
+                   "WRONG_NAME": {"NAME_MATCH"},
+                   # the rule index matched the brief's rule to the part the later court left in force
+                   "OVERRULED": {"OVERRULE_PRESERVED"}}
 # Findings that mean the brief quoted this case somewhere (any use).
 QUOTE_CODES = {"QUOTE_EXACT", "QUOTE_ALTERED", "QUOTE_NOT_FOUND", "QUOTE_KEYWORD_CHANGE", "QUOTE_ELLIPSIS"}
 # ...unless another use of the same case shows the problem (a case can be cited twice).
@@ -44,7 +46,8 @@ QUOTE_CODES = {"QUOTE_EXACT", "QUOTE_ALTERED", "QUOTE_NOT_FOUND", "QUOTE_KEYWORD
 # (golden brief 18, VERIFIED), and the model flagged that one.
 SUPPORTED_BY = {"MISQUOTE": {"QUOTE_ALTERED", "QUOTE_NOT_FOUND", "QUOTE_KEYWORD_CHANGE", "ELLIPSIS_DROPS_LIMIT"},
                 "WRONG_PAGE": {"PAGE_MISMATCH", "PIN_OUT_OF_RANGE", "SUPPORT_OFF_PIN"},
-                "WRONG_NAME": {"NAME_MISMATCH", "NAME_UNSURE"}}
+                "WRONG_NAME": {"NAME_MISMATCH", "NAME_UNSURE"},
+                "OVERRULED": {"OVERRULE_CANDIDATE", "OVERRULE_CONFIRMED"}}
 
 # Later rulings that the judge may rely on for a proposition-specific overruling.
 OVERRULE_FINDINGS = {"OVERRULE_CANDIDATE", "OVERRULE_HINT", "OVERRULED_OTHER_GROUNDS", "OVERRULED_IN_PART"}
@@ -62,6 +65,18 @@ _NO_ITEM = {"text_status": "available", "text": "x"}  # stand-in record when dec
 
 def decide(item: CitationItem, f: list[Finding], j: Judgement | None,
            *, db: CaseDB | None = None) -> tuple[str, str | None, float]:
+    """The verdict of _decide, except that a quote exact only through a hyphen restored at a
+    line end (QUOTE_LINEBREAK_HYPHEN) is never VERIFIED or MISQUOTE: either could be the
+    wrong reading, so CANNOT_VERIFY (config.LINEBREAK_HYPHEN_ABSTAIN). Other errors stand."""
+    v, et, conf = _decide(item, f, j, db=db)
+    if (config.LINEBREAK_HYPHEN_ABSTAIN and "QUOTE_LINEBREAK_HYPHEN" in codes(f)
+            and (v == "VERIFIED" or et == "MISQUOTE")):
+        return "CANNOT_VERIFY", None, min(conf, 0.5)
+    return v, et, conf
+
+
+def _decide(item: CitationItem, f: list[Finding], j: Judgement | None,
+            *, db: CaseDB | None = None) -> tuple[str, str | None, float]:
     """Turn code findings and the model's judgement into the final verdict.
 
     Takes the citation, its code findings and the judgement (None if there was no call
@@ -154,6 +169,10 @@ def decide(item: CitationItem, f: list[Finding], j: Judgement | None,
         if conf < config.FLAG_MIN_CONF or contradicted or unmapped_pin or unchecked_pin:
             # model unsure or contradicted: fall back to what code can prove
             cv = code_verdict(f)
+            # A preserved rule: code proved the quote, page and name, and the rule index that the
+            # cited rule stayed good law. The model's OVERRULED was the only objection.
+            if et == "OVERRULED" and contradicted and cv[0] == "VERIFIED":
+                return cv
             return cv if cv[0] == "FLAGGED" else ("CANNOT_VERIFY", None, 0.5)
         # code saw a higher-priority error the model did not name
         # (ERROR_PRIORITY: when several errors apply, the contract wants the first one)

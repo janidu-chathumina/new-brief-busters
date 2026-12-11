@@ -204,3 +204,26 @@ def test_gateway_runs_beside_the_judge_and_a_changed_record_is_judged_again(monk
         assert first[-1][1] == other and len(judged) == 2 and switched["key"] in judged[1]
     else:                        # same record: nothing is done twice
         assert len(judged) == 1
+
+
+def test_stats_log_every_items_final_answer_and_trail(monkeypatch, syn_db):
+    """The exam log (stats["diag"]) holds, per item, the final answer and the judge's trail,
+    so the next run's logs show how each answer came about. Labels only: no brief text."""
+    from brief_auditor import casedb, config
+    from brief_auditor.pipeline import audit_with_stats
+
+    monkeypatch.setattr(config, "OCR_MODE", "mock")
+    monkeypatch.setenv("OCR_MOCK_FILE", str(SYN / "ocr_mock.json"))
+    casedb.set_db(syn_db)
+    try:
+        req = json.loads(open(SYN / "requests.jsonl").readline())
+        req["brief_url"] = "file://" + str(SYN / "docs" / os.path.basename(req["brief_url"]))
+        resp, stats = audit_with_stats(req)
+    finally:
+        casedb.set_db(None)
+    assert resp["items"] and "trail" not in stats
+    for x in resp["items"]:
+        d = stats["diag"][x["key"]]
+        assert d["final"][:2] == [x["verdict"], x["error_type"]]
+        assert isinstance(d["trail"], list)
+    json.dumps(stats)  # the log line must serialise

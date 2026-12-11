@@ -77,6 +77,9 @@ ESCALATE_BELOW = 0.70          # escalate when the first judgement's confidence 
 # Also escalate every CANNOT_VERIFY, whatever its confidence: an abstain at exactly 0.70 was
 # never asked again (real golden brief 29).
 ESCALATE_CANNOT_VERIFY = os.environ.get("ESCALATE_CANNOT_VERIFY", "1") != "0"
+# Also escalate an answer that code contradicts (a WRONG_NAME after NAME_MATCH, a MISQUOTE on an
+# exact quote, an OVERRULED on a rule the index found left in force): decide would drop it anyway.
+ESCALATE_CONTRADICTED = os.environ.get("ESCALATE_CONTRADICTED", "1") != "0"
 # Escalation on a long ruling first shows the stronger model a numbered outline of the ruling
 # and lets it pick the sections to read: word-matched passages miss a holding the brief states
 # in other words (real golden brief 28, 347 U.S. 260: 40,000 characters, support not shown).
@@ -151,6 +154,14 @@ JUDGE_MAX_WORKERS = 8
 JUDGE_MAX_TOKENS = int(os.environ.get("JUDGE_MAX_TOKENS", "1200"))
 # Cap for models that think first (no temperature: Sonnet 5.5); see judge._new_agent.
 THINKING_MAX_TOKENS = int(os.environ.get("THINKING_MAX_TOKENS", "4000"))
+# Bedrock prompt caching of the system prompt (and the tool schema before it). Off by default:
+# Haiku 4.5 caches only prefixes of 4,096+ tokens (ours is ~1,700, so nothing is cached), and
+# whether the leaderboard prices cache reads below plain input is not known. Turn on with
+# PROMPT_CACHE=1 for an A/B run; the cache counters are already added to input tokens.
+PROMPT_CACHE = os.environ.get("PROMPT_CACHE", "0") == "1"
+# Forced decisions (doomed briefs only) ask the stronger model this many times in parallel;
+# VERIFIED needs every answer to agree (judge.force_decisions).
+FORCE_SAMPLES = int(os.environ.get("FORCE_SAMPLES", "2"))
 # Tries per judge call. Retries wait a bit longer each time (Bedrock throttling, trap 14).
 JUDGE_RETRIES = 3
 PROMPT_MAX_BYTES = 16_000      # Strands logs each turn; > 25 KB breaks the evaluator's trace
@@ -524,6 +535,11 @@ NAME_STOPWORDS = {"the", "of", "and", "&", "a", "an", "et", "al", "company", "co
 # judges if the meaning changed). Below: we treat the quote as not in the ruling at all.
 # DAY1 guess: check on the practice misquotes.
 QUOTE_FUZZY_MIN = 0.60         # below this the quote is "not found"
+# A quote that is exact only after a hyphen dropped at a line end is put back
+# (checks._rejoin_line_hyphens) may be verbatim ("single-" + "family") or a planted change
+# ("singlefamily"); the text cannot tell. Then the item is neither VERIFIED nor MISQUOTE but
+# CANNOT_VERIFY (exam brief 16 passes at 0 for it either way). "0" turns it off.
+LINEBREAK_HYPHEN_ABSTAIN = os.environ.get("LINEBREAK_HYPHEN_ABSTAIN", "1") != "0"
 # Words that flip meaning. If the brief quote adds or drops one, it is a likely MISQUOTE.
 NEGATION_WORDS = {"not", "no", "never", "without", "nor", "neither", "cannot", "unless"}
 # Word pairs where swapping one for the other changes the meaning (e.g. one side says
@@ -543,7 +559,17 @@ FLAG_MIN_CONF = 0.60
 # A MISREPRESENTED_HOLDING flag the holding check rejects becomes VERIFIED (not an abstain)
 # when the check says CONSISTENT at this confidence or more, with a quoted ruling phrase.
 # Golden 11 Dec: all 3 rejected flags on correct citations were expected VERIFIED. 1.01 turns it off.
-MRH_CONSISTENT_VERIFY_MIN_CONF = float(os.environ.get("MRH_CONSISTENT_VERIFY_MIN_CONF", "0.90"))
+# 0.85: in every exam log up to 11 Dec 09:33 the only CONSISTENT answer in [0.85, 0.90) was exam
+# brief 28, 347 U.S. 260 (0.88), an abstain on a ruling with text (see OUTLINE_ESCALATION).
+# Lowered to VERIFY_MIN_CONF: in every scored local run up to 11 Dec 11:10 all 7 CONSISTENT
+# answers (0.72-0.93) were on correct citations; golden 2 (396 Dun. Rep. 3d 313) answered
+# 0.72-0.80 in 5 of 6 runs and abstained. With the ruling text present the answer keys never
+# expect CANNOT_VERIFY, and VERIFIED beats an abstain once the check is right 60% of the time.
+MRH_CONSISTENT_VERIFY_MIN_CONF = float(os.environ.get("MRH_CONSISTENT_VERIFY_MIN_CONF", str(VERIFY_MIN_CONF)))
+# A CONSISTENT check below that bar still gives VERIFIED when code backs it (no proven error,
+# the check's quote found in the court's own opinion). Only matters while the bar above is
+# set higher than this (MRH_CONSISTENT_VERIFY_MIN_CONF=0.85 in the environment).
+MRH_CONSISTENT_BACKED_MIN_CONF = float(os.environ.get("MRH_CONSISTENT_BACKED_MIN_CONF", "0.75"))
 # A brief passes when its mean item score is at least PASS_MEAN, and the exam's accuracy is
 # the share of briefs that pass. Every answer key we have (golden, practice, synthetic,
 # fixtures: about 400 items) expects CANNOT_VERIFY only when the ruling text is unavailable.
@@ -565,6 +591,9 @@ FORCE_DECISION = os.environ.get("FORCE_DECISION", "1") != "0"
 # of 60) skipped the forced call and the brief kept its abstain.
 FORCE_EXTRA_SECONDS = 20
 FORCE_MIN_SECONDS = 12
+# Forced calls per citation: a reply that still abstains, or a failed call, is asked once
+# more while a full call (JUDGE_TIMEOUT) still fits before the deadline.
+FORCE_DECISION_TRIES = 2
 # The six error types the contract allows. Any other value would make the output invalid.
 ERROR_TYPES = ["FABRICATED_CASE", "WRONG_NAME", "WRONG_PAGE", "MISQUOTE",
                "MISREPRESENTED_HOLDING", "OVERRULED"]
@@ -630,6 +659,9 @@ OCR_MAX_IMAGE_BYTES = 3_500_000
 # extract.py): 2% is 34 px at 200 DPI, about one em, longer than any part of a letter.
 OCR_STRIKE_MIN_LEN = 0.02
 OCR_DPI = 200                  # render quality for OCR: sharp enough to read, small to send
+# Render OCR images in grayscale: golden brief 3 (3 scanned pages) gave the same Textract text
+# as colour, 40% fewer bytes and 1-2.5 s less per page. 150 DPI or JPEG changed a few characters.
+OCR_GRAYSCALE = os.environ.get("OCR_GRAYSCALE", "1") != "0"
 OCR_MAX_WORKERS = 4            # pages OCR'd at the same time (speed vs. Textract limits)
 # Vision OCR fallback (_ocr_vision in extract.py) can fail on an unusually large page render
 # (hidden trap: 2 of 24 exam docs did, cause unconfirmed - a big physical page and/or an
