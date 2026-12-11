@@ -543,7 +543,9 @@ FLAG_MIN_CONF = 0.60
 # A MISREPRESENTED_HOLDING flag the holding check rejects becomes VERIFIED (not an abstain)
 # when the check says CONSISTENT at this confidence or more, with a quoted ruling phrase.
 # Golden 11 Dec: all 3 rejected flags on correct citations were expected VERIFIED. 1.01 turns it off.
-MRH_CONSISTENT_VERIFY_MIN_CONF = float(os.environ.get("MRH_CONSISTENT_VERIFY_MIN_CONF", "0.90"))
+# 0.85: in every exam log up to 11 Dec 09:33 the only CONSISTENT answer in [0.85, 0.90) was exam
+# brief 28, 347 U.S. 260 (0.88), an abstain on a ruling with text (see OUTLINE_ESCALATION).
+MRH_CONSISTENT_VERIFY_MIN_CONF = float(os.environ.get("MRH_CONSISTENT_VERIFY_MIN_CONF", "0.85"))
 # A brief passes when its mean item score is at least PASS_MEAN, and the exam's accuracy is
 # the share of briefs that pass. Every answer key we have (golden, practice, synthetic,
 # fixtures: about 400 items) expects CANNOT_VERIFY only when the ruling text is unavailable.

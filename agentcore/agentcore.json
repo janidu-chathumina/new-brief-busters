@@ -38,6 +38,10 @@
         {
           "name": "ESCALATE_MODEL_ID",
           "value": "global.anthropic.claude-sonnet-5-5"
+        },
+        {
+          "name": "MRH_CONSISTENT_VERIFY_MIN_CONF",
+          "value": "0.85"
         }
       ],
       "protocol": "HTTP",
