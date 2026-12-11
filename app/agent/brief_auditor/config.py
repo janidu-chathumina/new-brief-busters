@@ -539,7 +539,15 @@ MRH_CONSISTENT_VERIFY_MIN_CONF = float(os.environ.get("MRH_CONSISTENT_VERIFY_MIN
 # help: FORCE_DECISION asks the stronger model once more with abstaining not allowed.
 # Briefs that can still pass are never touched. "0" turns it off.
 PASS_MEAN = 0.8
+# What CANNOT_VERIFY earns on a citation that is correct: the error_type part only (1 of 3).
+ABSTAIN_BEST_CREDIT = 1 / 3
 FORCE_DECISION = os.environ.get("FORCE_DECISION", "1") != "0"
+# The forced call may run until DEADLINE_SECONDS + FORCE_EXTRA_SECONDS (80 s, inside the 120 s
+# silence limit), if at least FORCE_MIN_SECONDS are left. In the exam the judge stage of a
+# failing brief took 8-10 s, so this rarely binds; on a slow network the old rule (30 s left
+# of 60) skipped the forced call and the brief kept its abstain.
+FORCE_EXTRA_SECONDS = 20
+FORCE_MIN_SECONDS = 12
 # The six error types the contract allows. Any other value would make the output invalid.
 ERROR_TYPES = ["FABRICATED_CASE", "WRONG_NAME", "WRONG_PAGE", "MISQUOTE",
                "MISREPRESENTED_HOLDING", "OVERRULED"]

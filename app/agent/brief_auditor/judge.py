@@ -684,6 +684,12 @@ def judge_items(items: list[CitationItem], findings: dict[str, list[Finding]], d
             return dataclasses.replace(flag, support_quote=flag.support_quote or quote)
         with _usage_lock:
             stats["mrh_dropped"] = stats.get("mrh_dropped", 0) + 1
+            if decision == "CONTRADICTS":
+                # Below FLAG_MIN_CONF the flag is dropped, but the lean is kept: if this abstain
+                # alone sinks the brief, force_decisions gives the flag back (plain values only:
+                # stats are written to JSON).
+                stats.setdefault("mrh_lean_flags", {})[it.key] = [
+                    flag.error_type, flag.support_quote or quote, float(flag.confidence)]
         if decision == "CONSISTENT" and quote and conf >= config.MRH_CONSISTENT_VERIFY_MIN_CONF:
             return Judgement("VERIFIED", None, quote, conf, "holding check: CONSISTENT")
         return Judgement("CANNOT_VERIFY", None, None, min(flag.confidence, 0.5), f"holding check: {decision}")
@@ -744,6 +750,22 @@ def judge_items(items: list[CitationItem], findings: dict[str, list[Finding]], d
                 log.warning("per-use judge failed for %s use %d: %s", it.key, idx, type(e).__name__)
                 result = Judgement("CANNOT_VERIFY", None, None, 0.5, "use not judged")
                 break
+            # An unsure per-use answer goes to the stronger model too, like the item's own call.
+            # Exam brief 31: Haiku abstained on Landry's added "only when" limit (0.65) in every
+            # run; Sonnet flagged it MISREPRESENTED_HOLDING whenever it was asked.
+            if (config.ESCALATE_MODEL_ID
+                    and (float(u.confidence) < config.ESCALATE_BELOW
+                         or (config.ESCALATE_CANNOT_VERIFY and u.verdict == "CANNOT_VERIFY"))
+                    and deadline - time.monotonic() > config.JUDGE_TIMEOUT + 5):
+                try:
+                    esc_prompt = build_prompt(dataclasses.replace(it, uses=[it.uses[idx - 1]]),
+                                              [f for f in item_findings if f.use_index in (None, idx)],
+                                              db, as_of, conclusion=True)
+                    u, use_prompt = request(esc_prompt, config.ESCALATE_MODEL_ID), esc_prompt
+                    with _usage_lock:
+                        stats["escalations"] = stats.get("escalations", 0) + 1
+                except Exception as e:
+                    log.warning("per-use escalation failed for %s use %d: %s", it.key, idx, type(e).__name__)
             use_et = u.error_type if u.verdict == "FLAGGED" else None
             one = Judgement(u.verdict, use_et, u.support_quote, float(u.confidence), u.reason,
                             getattr(u, "overruling_candidate", None) if use_et == "OVERRULED" else None)
@@ -826,7 +848,18 @@ def force_decisions(items: list[CitationItem], findings: dict[str, list[Finding]
         return {}
     model_id = config.ESCALATE_MODEL_ID or None
 
+    leans = stats.get("mrh_lean_flags", {})
+
     def one(it: CitationItem) -> Judgement | None:
+        # The holding check leaned CONTRADICTS but under FLAG_MIN_CONF: that flag is the forced
+        # answer, no new call. Golden brief 11 (326 F.3d 1176): the check said CONTRADICTS 0.55,
+        # and a fresh forced call answered VERIFIED (wrong, -1).
+        lean = leans.get(it.key)
+        if lean and lean[0] and lean[1]:
+            with _usage_lock:
+                stats["forced_from_lean"] = stats.get("forced_from_lean", 0) + 1
+            return Judgement("FLAGGED", lean[0], lean[1], max(lean[2], config.VERIFY_MIN_CONF),
+                             "doomed brief: holding check leaned CONTRADICTS")
         prompt = build_prompt(it, findings.get(it.key, []), db, as_of, conclusion=True) + FORCE_NOTE
         with _usage_lock:
             stats["llm_calls"] = stats.get("llm_calls", 0) + 1
@@ -835,6 +868,8 @@ def force_decisions(items: list[CitationItem], findings: dict[str, list[Finding]
             out, (ti, to) = _call_with_retry(prompt, model_id) if model_id else _call_with_retry(prompt)
         except Exception as e:
             log.warning("forced decision failed for %s: %s", it.key, type(e).__name__)
+            with _usage_lock:
+                stats["forced_failed"] = stats.get("forced_failed", 0) + 1
             return None
         with _usage_lock:
             stats["input_tokens"] = stats.get("input_tokens", 0) + ti
