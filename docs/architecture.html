@@ -221,10 +221,10 @@
         <text class="sub" x="716" y="263">session_id from context, actor_id from payload</text>
         <line class="edge" x1="850" y1="274" x2="850" y2="285" marker-end="url(#arrow)"/>
 
-        <!-- R2 recall -->
+        <!-- R2 session manager -->
         <rect class="box" x="700" y="286" width="300" height="44" rx="6"/>
-        <text class="mono head" x="716" y="304">memory.recall()</text>
-        <text class="sub" x="716" y="319">long-term records + this actor's recent events</text>
+        <text class="mono head" x="716" y="304">AgentCoreMemorySessionManager</text>
+        <text class="sub" x="716" y="319">saves session history and retrieves actor facts</text>
         <line class="edge" x1="850" y1="330" x2="850" y2="341" marker-end="url(#arrow)"/>
 
         <!-- R3 agent -->
@@ -239,12 +239,6 @@
         <rect class="box" x="700" y="422" width="300" height="44" rx="6"/>
         <text class="mono head" x="716" y="440">yield text chunks</text>
         <text class="sub" x="716" y="455">async generator — runtime streams it</text>
-        <line class="edge" x1="850" y1="466" x2="850" y2="477" marker-end="url(#arrow)"/>
-
-        <!-- R5 remember -->
-        <rect class="box" x="700" y="478" width="300" height="44" rx="6"/>
-        <text class="mono head" x="716" y="496">memory.remember()</text>
-        <text class="sub" x="716" y="511">CreateEvent — saves user + assistant turn</text>
 
         <!-- cross arrow: agent tool audit_brief calls the scripted pipeline -->
         <path class="edge" d="M700,360 C 560,360 480,646 340,646" marker-end="url(#arrow)"/>

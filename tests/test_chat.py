@@ -5,13 +5,9 @@ What is tested:
   {"prompt": ...} message gets a stream of text chunks from the chat agent.
 - single_check.check_citation (the "check_citation" tool, also served by the Gateway
   Lambda): fabricated, unavailable, verified with proof, misquote, overruled as of a date.
-- memory.py: the fixed actor fallback, the Memory ID from the injected env var, recall
-  that searches the events of OLDER sessions (not only the last one), records of other
-  actors skipped, failures never break a turn, and the saved event shape.
-- chat.stream: the real Strands agent with a fake Bedrock client: it calls a tool, streams
-  the answer, puts Memory notes in front of the message and saves the turn.
-- The two-session case: a fact told in session 1 is found in session 2 (new session ID, no
-  user ID), through a fake Memory service that keeps events like the real one.
+- chat.stream: the real Strands agent calls a tool and streams its answer.
+- AgentCoreMemorySessionManager: persists messages, restores a session, and adds
+  extracted facts from the same actor's namespace to a new session.
 
 Why: the judged exam sends only {"prompt": ...} with a new session ID each time. Without
 these paths, the agent would abstain on every chat message and get no Memory credit.
@@ -19,6 +15,7 @@ Everything here runs offline (no AWS): Bedrock and Memory are fakes.
 """
 import asyncio
 import json
+import os
 import sys
 import types
 
@@ -99,108 +96,60 @@ def test_lambda_serves_check_citation(monkeypatch):
 
 # ------------------------------------------------------------------ memory
 class FakeMemory:
-    """A tiny stand-in for the bedrock-agentcore Memory data plane (events + records)."""
+    """An offline data plane for the real AgentCore SDK session manager."""
 
-    def __init__(self, records=None, fail=False):
-        self.events = []          # (actor, session, timestamp, payload)
-        self.records = records or []
-        self.fail = fail
-        self.calls = []
+    def __init__(self):
+        self.events = []
+        self.list_calls = []
+        self.searches = []
+        self.records_by_namespace = {}
 
-    def create_event(self, memoryId, actorId, sessionId, eventTimestamp, payload):
-        self.calls.append("CreateEvent")
-        self.events.append((actorId, sessionId, eventTimestamp.isoformat(), payload))
-        return {"event": {"eventId": str(len(self.events))}}
+    def create_event(self, **event):
+        event["eventId"] = str(len(self.events) + 1)
+        self.events.append(event)
+        return {"event": event}
 
-    def list_sessions(self, memoryId, actorId, maxResults):
-        self.calls.append("ListSessions")
-        if self.fail:
-            raise RuntimeError("boom")
-        first = {}
-        for a, s, ts, _ in self.events:
-            if a == actorId and s not in first:
-                first[s] = ts
-        return {"sessionSummaries": [{"sessionId": s, "actorId": actorId, "createdAt": ts} for s, ts in first.items()]}
-
-    def list_events(self, memoryId, actorId, sessionId, includePayloads, maxResults):
-        self.calls.append("ListEvents")
-        evs = [{"eventTimestamp": ts, "payload": p} for a, s, ts, p in self.events if a == actorId and s == sessionId]
-        return {"events": evs[-maxResults:]}
+    def list_events(self, memoryId, actorId, sessionId, includePayloads, maxResults, filter=None):
+        self.list_calls.append((actorId, sessionId))
+        conditions = (filter or {}).get("eventMetadata", [])
+        events = [
+            event for event in reversed(self.events)
+            if (event["memoryId"], event["actorId"], event["sessionId"]) == (memoryId, actorId, sessionId)
+            and all(event.get("metadata", {}).get(condition["left"]["metadataKey"])
+                    == condition["right"]["metadataValue"] for condition in conditions)
+        ]
+        return {"events": events[:maxResults]}
 
     def retrieve_memory_records(self, memoryId, namespacePath, searchCriteria):
-        self.calls.append("RetrieveMemoryRecords")
-        if self.fail:
-            raise RuntimeError("boom")
-        return {"memoryRecordSummaries": self.records}
+        self.searches.append((memoryId, namespacePath, searchCriteria["searchQuery"]))
+        return {"memoryRecordSummaries": self.records_by_namespace.get(namespacePath, [])}
+
+    def stored_texts(self, actor_id, session_id):
+        return [
+            part["conversational"]["content"]["text"]
+            for event in self.events
+            if (event["actorId"], event["sessionId"]) == (actor_id, session_id)
+            for part in event["payload"]
+            if "conversational" in part
+        ]
 
 
 @pytest.fixture()
-def fake_memory(monkeypatch):
-    """Memory turned on (an injected MEMORY_<NAME>_ID) with a fake service behind it."""
-    from brief_auditor import memory
-    monkeypatch.delenv("MEMORY_ID", raising=False)
-    monkeypatch.setenv("MEMORY_BRIEFMEMORY_ID", "mem-123")
-    fm = FakeMemory()
-    memory._set_client(fm)
-    yield fm
-    memory._set_client(None)
+def fake_memory(chat_env, monkeypatch):
+    from boto3.session import Session
 
+    monkeypatch.setenv("MEMORY_AGENTMEMORY_ID", "mem-123")
+    service = FakeMemory()
+    client = Session.client
 
-def test_actor_and_memory_id(monkeypatch):
-    """No user ID -> the fixed actor "default"; the Memory ID comes from MEMORY_*_ID."""
-    from brief_auditor import memory
-    assert memory.actor_id({"prompt": "hi"}) == "default"
-    assert memory.actor_id({"prompt": "hi", "user_id": "ana@x"}) == "ana_x"
-    monkeypatch.setenv("MEMORY_BRIEFMEMORY_ID", "mem-9")
-    assert memory.memory_id() == "mem-9"
+    def make_client(session, service_name, *args, **kwargs):
+        if service_name == "bedrock-agentcore":
+            service.meta = types.SimpleNamespace(region_name=kwargs.get("region_name"))
+            return service
+        return client(session, service_name, *args, **kwargs)
 
-
-def test_memory_off_does_nothing(monkeypatch):
-    """Without a Memory ID nothing is read or written, and nothing fails."""
-    from brief_auditor import memory
-    for k in [k for k in list(__import__("os").environ) if k.startswith("MEMORY_")]:
-        monkeypatch.delenv(k)
-    assert memory.recall("default", "anything") == ""
-    assert memory.remember("default", "s1", "hi", "hello") is False
-
-
-def test_recall_searches_older_sessions(fake_memory):
-    """A fact from an OLDER session is found even when newer sessions talk about other things."""
-    from brief_auditor import memory
-    memory.remember("default", "s1", "Our client is Harlow and the filing deadline is 14 March.", "Noted.")
-    for i in range(3):
-        memory.remember("default", f"s{i + 2}", f"Check citation number {i} for me.", "Done.")
-    memory.remember("someone-else", "z1", "The deadline is never.", "Noted.")
-    notes = memory.recall("default", "When is our filing deadline?")
-    assert "14 March" in notes and "never" not in notes
-    assert {"ListSessions", "ListEvents", "RetrieveMemoryRecords"} <= set(fake_memory.calls)
-
-
-def test_recall_uses_records_of_this_actor_only(fake_memory):
-    """Long-term records are used, but a record in another actor's namespace is skipped."""
-    from brief_auditor import memory
-    fake_memory.records = [
-        {"content": {"text": "The user prefers short answers."}, "namespaces": ["/strategies/s1/actors/default/"]},
-        {"content": {"text": "The user is called Zed."}, "namespaces": ["/strategies/s1/actors/zed/"]}]
-    notes = memory.recall("default", "how should answers look")
-    assert "short answers" in notes and "Zed" not in notes
-
-
-def test_memory_failure_never_breaks(fake_memory):
-    """If Memory errors, recall returns "" and the chat goes on."""
-    from brief_auditor import memory
-    fake_memory.fail = True
-    assert memory.recall("default", "deadline") == ""
-
-
-def test_remember_event_shape(fake_memory):
-    """One event per turn: the user's text (USER) and our answer (ASSISTANT), size-capped."""
-    from brief_auditor import config, memory
-    assert memory.remember("default", "s1", "x" * 9000, "ok")
-    actor, session, _, payload = fake_memory.events[0]
-    assert (actor, session) == ("default", "s1")
-    assert [p["conversational"]["role"] for p in payload] == ["USER", "ASSISTANT"]
-    assert len(payload[0]["conversational"]["content"]["text"]) == config.MEMORY_SAVE_CHARS
+    monkeypatch.setattr(Session, "client", make_client)
+    return service
 
 
 # ------------------------------------------------------------------ chat agent
@@ -235,6 +184,9 @@ def chat_env(monkeypatch, tiny_db):
     from brief_auditor import casedb, chat
     monkeypatch.setenv("AWS_ACCESS_KEY_ID", "test")
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "test")
+    for key in list(os.environ):
+        if key == "MEMORY_ID" or (key.startswith("MEMORY_") and key.endswith("_ID")):
+            monkeypatch.delenv(key)
     for k in [k for k in list(__import__("os").environ) if k.startswith("AGENTCORE_GATEWAY_")]:
         monkeypatch.delenv(k)
     monkeypatch.delenv("GATEWAY_URL", raising=False)
@@ -243,8 +195,8 @@ def chat_env(monkeypatch, tiny_db):
     script, calls = [], []
     orig = chat._new_agent
 
-    def new_agent():
-        a = orig()
+    def new_agent(session_id, actor_id):
+        a = orig(session_id, actor_id)
         a.model.client = fake_bedrock(script, calls)
         return a
     monkeypatch.setattr(chat, "_new_agent", new_agent)
@@ -273,37 +225,58 @@ def test_chat_calls_tool_and_streams(chat_env, fake_memory):
     assert calls[0]["modelId"] == chat.config.CHAT_MODEL_ID
     names = {t["toolSpec"]["name"] for t in calls[0]["toolConfig"]["tools"]}
     assert {"check_citation", "lookup_citations", "audit_brief"} <= names
-    actor, session, _, payload = fake_memory.events[-1]
-    assert (actor, session) == ("default", ctx.session_id)
-    assert payload[0]["conversational"]["content"]["text"] == "Is 358 Dun. 42 a real case?"
+    stored = " ".join(fake_memory.stored_texts("default", ctx.session_id))
+    assert "Is 358 Dun. 42 a real case?" in stored
+    assert "358 Dun. 42 is FLAGGED: FABRICATED_CASE." in stored
 
 
 def test_two_sessions_share_memory(chat_env, fake_memory):
-    """Session 2 (new session ID, no user ID) gets the fact told in session 1 as notes."""
+    """A new session gets extracted facts through its actor's semantic namespace."""
     from brief_auditor import chat
     script, calls = chat_env
     script += [("text", "Noted: your deadline is 14 March."), ("text", "Your deadline is 14 March.")]
-    collect(chat.stream({"prompt": "Remember: my filing deadline is 14 March."},
-                        types.SimpleNamespace(session_id="session-one-xxxxxxxxxxxxxxxxxxxxxxxxx")))
-    out = collect(chat.stream({"prompt": "When is my filing deadline?"},
-                              types.SimpleNamespace(session_id="session-two-xxxxxxxxxxxxxxxxxxxxxxxxx")))
+    first = types.SimpleNamespace(session_id="session-one-xxxxxxxxxxxxxxxxxxxxxxxxx")
+    second = types.SimpleNamespace(session_id="session-two-xxxxxxxxxxxxxxxxxxxxxxxxx")
+    fact = "Remember: my filing deadline is 14 March."
+    question = "When is my filing deadline?"
+    collect(chat.stream({"prompt": fact}, first))
+    assert any(fact in text for text in fake_memory.stored_texts("default", first.session_id))
+
+    # The managed service performs extraction asynchronously. Provide the finished record.
+    namespace = "/users/default/facts"
+    fake_memory.records_by_namespace[namespace] = [
+        {"content": {"text": "The user's filing deadline is 14 March."}, "score": 0.9},
+    ]
+    fake_memory.list_calls.clear()
+    out = collect(chat.stream({"prompt": question}, second))
     assert "14 March" in "".join(out)
-    second = _user_texts(calls[1])[-1]
-    assert "<notes_from_earlier_sessions>" in second and "14 March" in second
-    assert second.rstrip().endswith("When is my filing deadline?")
-    # session 2 read Memory (ListEvents / RetrieveMemoryRecords) before answering
-    assert fake_memory.calls.count("ListEvents") >= 1 and "RetrieveMemoryRecords" in fake_memory.calls
+    assert _user_texts(calls[1]) == ["<user_context>The user's filing deadline is 14 March.</user_context>", question]
+    assert ("mem-123", namespace, question) in fake_memory.searches
+    assert {session for _, session in fake_memory.list_calls} == {second.session_id}
 
 
-def test_chat_error_gives_apology(chat_env, fake_memory, monkeypatch):
-    """If the agent fails, the user gets a short apology (no crash) and the turn is saved."""
+def test_session_history_restores_after_cache_eviction(chat_env, fake_memory):
     from brief_auditor import chat
 
-    def broken(_sid):
+    script, calls = chat_env
+    script += [("text", "Noted."), ("text", "Following up.")]
+    context = types.SimpleNamespace(session_id="session-one-xxxxxxxxxxxxxxxxxxxxxxxxx")
+    collect(chat.stream({"prompt": "The filing deadline is 14 March.", "actorId": "ana@x"}, context))
+    chat._agents.clear()
+    collect(chat.stream({"prompt": "Follow up", "actorId": "ana@x"}, context))
+    assert "The filing deadline is 14 March." in _user_texts(calls[1])
+    assert ("mem-123", "/users/ana_x/facts", "Follow up") in fake_memory.searches
+
+
+def test_chat_error_gives_apology(chat_env, monkeypatch):
+    """Agent initialization failures produce a streamed error message."""
+    from brief_auditor import chat
+
+    def broken(_sid, _actor_id):
         raise RuntimeError("model down")
     monkeypatch.setattr(chat, "get_agent", broken)
     out = "".join(collect(chat.stream({"prompt": "hello"}, None)))
-    assert out.startswith("Sorry") and fake_memory.events
+    assert out.startswith("Sorry")
 
 
 def test_empty_prompt(chat_env):

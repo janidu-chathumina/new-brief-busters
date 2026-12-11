@@ -41,9 +41,9 @@ The Gateway URL is injected by `agentcore deploy` as `AGENTCORE_GATEWAY_TOOLSGAT
 - `bedrock:InvokeModel*` for MODEL_ID (and ESCALATE_MODEL_ID / VISION_MODEL_ID)
 - `textract:DetectDocumentText` (if refused, OCR uses the vision model)
 - calling the Gateway (granted by `agentcore deploy` when the gateway is in agentcore.json)
-- Memory: `bedrock-agentcore:CreateEvent`, `ListEvents`, `ListSessions`,
-  `RetrieveMemoryRecords` on our Memory (granted by `agentcore deploy` when the memory is in
-  agentcore.json; check it once with the two-session test below)
+- Memory: the runtime role can create and read session events and retrieve records from
+  `/users/*/facts`. `agentcore deploy` grants access from the Memory definition in
+  `agentcore.json`.
 
 ## Memory (judged exam only)
 
@@ -58,9 +58,9 @@ and writes AgentCore Memory (judged exam, two-session case = the Memory half of 
   Keep the resource and **one** strategy: the semantic (facts) one. Remove the other three:
   each one adds calls (time and tokens) to every session. If the scaffold has no Memory,
   add one with `agentcore add memory` (check `agentcore add memory --help` for the flags).
-- `agentcore deploy` injects the ID as `MEMORY_<NAME>_ID`; `memory.py` finds any
-  `MEMORY_*_ID`, so no extra variable is needed. Optional: `DEFAULT_ACTOR_ID` (default
-  `default`), `CHAT_MODEL_ID` (default = `MODEL_ID`).
+- `agentcore deploy` injects the ID as `MEMORY_AGENTMEMORY_ID`. The Strands agent uses
+  `AgentCoreMemorySessionManager` to persist and restore its session and retrieve
+  facts from `/users/{actorId}/facts`. For local runs, you can set `MEMORY_ID` directly.
 - Turn on Memory log delivery and tracing (Participant technical guide 3.5), or the
   Memory calls leave no evidence.
 - Two-session test (two different session IDs, only a prompt):
@@ -69,14 +69,14 @@ and writes AgentCore Memory (judged exam, two-session case = the Memory half of 
 agentcore invoke --runtime agent --session-id memtest-one-0000000000000000000000001 --payload '{"prompt": "Please remember: our filing deadline is 14 March."}'
 ```
 
-  Wait about 90 seconds, then:
+  AgentCore extracts facts asynchronously. Once extraction completes, invoke the new session.
 
 ```bash
 agentcore invoke --runtime agent --session-id memtest-two-0000000000000000000000002 --payload '{"prompt": "When is our filing deadline?"}'
 ```
 
-  The second answer must say 14 March, and its spans must show `RetrieveMemoryRecords` or
-  `ListEvents`. The scripted request (`--payload '<request object>'`) must still return one
+  The second answer must say 14 March, and its spans must show `RetrieveMemoryRecords`.
+  The scripted request (`--payload '<request object>'`) must still return one
   JSON object.
 
 ## Runtime V2
