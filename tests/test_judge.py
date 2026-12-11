@@ -555,10 +555,33 @@ def test_code_decides_a_proven_wrong_page_or_dissent_quote():
                 assert got in {("FLAGGED", et), ("CANNOT_VERIFY", None)}
     assert code_decides([name, exact, Finding("PIN_OUT_OF_RANGE", "")])
     page = cases["WRONG_PAGE"]
-    for extra in ("QUOTE_NOT_FOUND", "QUOTE_ALTERED", "QUOTE_ELLIPSIS", "ELLIPSIS_DROPS_LIMIT",
+    for extra in ("QUOTE_NOT_FOUND", "QUOTE_ALTERED", "QUOTE_ELLIPSIS",
                   "OVERRULE_CANDIDATE", "OVERRULED_IN_PART", "NAME_UNSURE"):
         assert not code_decides(page + [Finding(extra, "")]), extra
+    # An ellipsis that drops a limit outranks the page: MISQUOTE.
+    ell = page + [Finding("QUOTE_ELLIPSIS", ""), Finding("ELLIPSIS_DROPS_LIMIT", "")]
+    assert code_decides(ell) and decide(it, ell, None)[:2] == ("FLAGGED", "MISQUOTE")
     assert not code_decides([name, Finding("PAGE_MISMATCH", "")])  # no exact quote: the judge decides
+
+
+def test_code_decides_an_ellipsis_that_drops_a_limit():
+    """An exact quote whose ellipsis cuts "not" or "only" is a MISQUOTE by code; a FLAGGED
+    reply gives the same answer and any other reply only loses it."""
+    from brief_auditor.assemble import decide
+    from brief_auditor.checks import code_decides, code_verdict
+    from brief_auditor.datatypes import CitationItem, Finding, Judgement
+    it = CitationItem(key="1 X 1", uses=[], record={"text_status": "available", "text": "x"})
+    f = [Finding("NAME_MATCH", ""), Finding("QUOTE_EXACT", ""), Finding("PAGE_OK", ""),
+         Finding("QUOTE_ELLIPSIS", ""), Finding("ELLIPSIS_DROPS_LIMIT", "")]
+    assert code_decides(f) and code_verdict(f)[:2] == ("FLAGGED", "MISQUOTE")
+    for reply in config.ERROR_TYPES:
+        if reply not in ("FABRICATED_CASE", "OVERRULED"):
+            got = decide(it, f, Judgement("FLAGGED", reply, None, 0.95, ""))[:2]
+            assert got in {("FLAGGED", "MISQUOTE"), ("CANNOT_VERIFY", None)}
+    for extra in ("QUOTE_NOT_FOUND", "QUOTE_ALTERED", "OVERRULE_CANDIDATE", "NAME_UNSURE"):
+        assert not code_decides(f + [Finding(extra, "")]), extra
+    # A plain ellipsis (no limit dropped) still goes to the judge.
+    assert not code_decides([x for x in f if x.code != "ELLIPSIS_DROPS_LIMIT"])
 
 
 def _forced_setup(monkeypatch, reply):

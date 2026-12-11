@@ -875,6 +875,9 @@ def code_decides(findings: list[Finding]) -> bool:
       ellipsis): code_verdict gives WRONG_PAGE or MISREPRESENTED_HOLDING. A reply can only
       lose it (VERIFIED is vetoed by the hard error, CANNOT_VERIFY abstains), and every
       higher type is ruled out above.
+    - an exact quote whose ellipsis drops a limit (ELLIPSIS_DROPS_LIMIT), with a matching
+      name and no overruling finding: code_verdict gives MISQUOTE, which only WRONG_NAME
+      and OVERRULED outrank.
     Why: in the exam logs of 10-11 Dec the final answer equalled the code answer for 359
     of 365 judged items where code flagged; these calls only cost money and time (Cost is
     33% of the score). The other 6 were not proven cases like these. The page and dissent
@@ -894,7 +897,13 @@ def code_decides(findings: list[Finding]) -> bool:
         return not c & (_JUDGE_OVERRULE | {"OVERRULE_CONFIRMED"})
     if "OVERRULE_CONFIRMED" in c:
         return True
-    if c & (_JUDGE_OVERRULE | _QUOTE_DOUBT):
+    if c & _JUDGE_OVERRULE:
+        return False
+    # An ellipsis that drops a limit from an exact quote: MISQUOTE, which only a wrong name
+    # or an overruling (both ruled out above) outranks.
+    if "ELLIPSIS_DROPS_LIMIT" in c and "QUOTE_EXACT" in c and not c & (_QUOTE_DOUBT - {"QUOTE_ELLIPSIS", "ELLIPSIS_DROPS_LIMIT"}):
+        return True
+    if c & _QUOTE_DOUBT:
         return False
     wrong_page = "QUOTE_EXACT" in c and bool(c & {"PAGE_MISMATCH", "PIN_OUT_OF_RANGE"})
     return wrong_page or "IN_DISSENT" in c
@@ -940,6 +949,12 @@ def code_verdict(findings: list[Finding]) -> tuple[str, str | None, float]:
         # Lower scores may be a different passage, so they are left to the judge.
         errors.append("MISQUOTE")
         misquote_conf = 0.7  # above FLAG_MIN_CONF (0.60), below the keyword case
+    elif "ELLIPSIS_DROPS_LIMIT" in c:
+        # The words are exact, but the ellipsis cut a limit ("not", "only", "unless"): the
+        # quote says more than the court did. MISQUOTE on every such item in the practice,
+        # golden, synthetic and fixture sets and the hand-checked exam answers.
+        errors.append("MISQUOTE")
+        misquote_conf = 0.8
     if "PAGE_MISMATCH" in c or "PIN_OUT_OF_RANGE" in c:
         errors.append("WRONG_PAGE")
     if "IN_DISSENT" in c:
