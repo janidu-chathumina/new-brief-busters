@@ -58,8 +58,39 @@ SETS = {"synthetic": Path(__file__).parent / "synthetic",
         "golden-holdout": ROOT / "tests" / "golden" / "holdout"}
 # The golden set has no database of its own: it uses the practice one.
 PRACTICE_DB = SETS["practice"] / "case-database" / "cases.jsonl"
-# USD per 1M tokens (input, output). TODO: fill from the Bedrock pricing page on Day 1.
-PRICES = {"global.anthropic.claude-haiku-4-5-20251001-v1:0": (1.0, 5.0)}
+# USD per 1M tokens: (input, output, cache read, cache write), by model family (matched inside
+# the model ID, so Bedrock "global." / "us." profiles and Anthropic IDs all match). Anthropic
+# list prices (11 Dec): Bedrock may differ, check its pricing page before quoting a figure.
+# Haiku 5.5 is the price for prompts up to 100K tokens (every judge prompt is far smaller).
+PRICES = {"haiku-4-5": (1.0, 5.0, 0.10, 1.25),
+          "haiku-5-5": (0.10, 0.50, 0.01, 0.125),
+          "sonnet-4-6": (3.0, 15.0, 0.30, 3.75),
+          "sonnet-5-5": (2.0, 10.0, 0.10, 2.50)}
+
+
+def price_for(model_id: str):
+    """The PRICES row for a model ID, or None if the family is not listed."""
+    return next((p for fam, p in PRICES.items() if fam in (model_id or "")), None)
+
+
+def model_usd(stats: dict, override=None) -> float | None:
+    """Model-token cost of one brief from stats["tokens_by_model"] (judge.py), or None.
+
+    None when a model has no price, or when the stats have no per-model split (an older run).
+    `override` (--price-per-million INPUT OUTPUT) prices every model the same, cache reads at
+    0.1x and writes at 1.25x of INPUT. Textract pages and vision-OCR tokens are not included.
+    """
+    rows = stats.get("tokens_by_model")
+    if not rows:
+        return 0.0 if not stats.get("input_tokens") and not stats.get("output_tokens") else None
+    total = 0.0
+    for model_id, t in rows.items():
+        p = (override[0], override[1], override[0] * 0.1, override[0] * 1.25) if override else price_for(model_id)
+        if p is None:
+            return None
+        uncached = t["input"] - t["cache_read"] - t["cache_write"]
+        total += (uncached * p[0] + t["output"] * p[1] + t["cache_read"] * p[2] + t["cache_write"] * p[3]) / 1e6
+    return total
 
 
 def serve(folder: Path, port: int) -> ThreadingHTTPServer:
@@ -111,7 +142,9 @@ def deployed_models() -> dict[str, str]:
         return {}
     env = {e.get("name"): e.get("value") for r in runtimes for e in (r.get("envVars") or [])
            if isinstance(e, dict)}
-    return {k: env[k] for k in ("MODEL_ID", "ESCALATE_MODEL_ID") if env.get(k)}
+    return {k: env[k] for k in ("MODEL_ID", "ESCALATE_MODEL_ID", "MRH_CHECK_MODEL_ID", "JUDGE_EFFORT",
+                                "ESCALATE_EFFORT", "OUTLINE_EFFORT", "MRH_CHECK_EFFORT", "PROMPT_CACHE")
+            if env.get(k)}
 
 
 def git_sha() -> str:
@@ -205,7 +238,6 @@ def main() -> int:
 
     db = get_db()
     model_id = config.MODEL_ID
-    price = a.price_per_million or PRICES.get(model_id)
     reqs = [json.loads(l) for l in open(folder / "requests.jsonl") if l.strip()]
     # Right answers by request_id. A set without answers.jsonl still runs, but is not scored.
     answers = {}
@@ -273,9 +305,11 @@ def main() -> int:
         usd = None
         if config.JUDGE_MODE == "mock" and not a.remote and (a.golden_text or config.OCR_MODE in {"off", "mock"}):
             usd = 0.0
-        elif price and not a.remote and (a.golden_text or config.OCR_MODE in {"off", "mock"}):
-            if not stats.get("escalations"):
-                usd = (stats.get("input_tokens", 0) * price[0] + stats.get("output_tokens", 0) * price[1]) / 1e6
+        elif (not a.remote and not (config.OCR_MODE == "vision" and stats.get("ocr_pages"))
+              and not any("vision model used" in w for w in stats.get("warnings") or [])):
+            # Each model's tokens at its own price (escalation and holding checks run on Sonnet).
+            # A brief read by the vision OCR fallback has uncounted tokens: no cost shown for it.
+            usd = model_usd(stats, a.price_per_million)
         results.append({"n": n, "request_id": req["request_id"], "seconds": round(secs, 4), "usd": usd,
                         "model": model_id, "golden_text": a.golden_text,
                         "stats": stats, "score": sc, "response": resp})

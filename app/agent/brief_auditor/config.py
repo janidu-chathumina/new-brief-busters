@@ -110,6 +110,42 @@ def model_takes_temperature(model_id: str) -> bool:
     return any(fam in (model_id or "") for fam in TEMPERATURE_MODELS)
 
 
+# Effort ("low" ... "max") per kind of call, for models that think before answering (Sonnet 5.5,
+# Haiku 5.5: every model that no longer takes temperature). Lower effort = fewer thinking tokens
+# (billed as output) and a faster answer. "" = the model's own default (Sonnet 5.5: high, Haiku
+# 5.5: medium), which is what every run before 11 Dec used. Never sent to Haiku 4.5 (it rejects
+# the field). Any other value counts as "". Change only after an eval run shows the score holds.
+EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
+
+
+def _effort(name: str) -> str:
+    value = os.environ.get(name, "").strip().lower()
+    return value if value in EFFORT_LEVELS else ""
+
+
+JUDGE_EFFORT = _effort("JUDGE_EFFORT")          # MODEL_ID calls: judge, per-use, pin recheck, keepalive
+ESCALATE_EFFORT = _effort("ESCALATE_EFFORT")    # escalation and forced decisions (ESCALATE_MODEL_ID)
+OUTLINE_EFFORT = _effort("OUTLINE_EFFORT")      # outline pick: only chooses section numbers ("low" is the first test)
+MRH_CHECK_EFFORT = _effort("MRH_CHECK_EFFORT")  # MISREPRESENTED_HOLDING double-check
+
+
+def model_takes_effort(model_id: str) -> bool:
+    """True for the thinking models that take `effort` (the ones without temperature)."""
+    return not model_takes_temperature(model_id)
+
+
+# PROMPT_CACHE itself is set further below, with the other Bedrock caching notes: "1" only
+# works when the system prompt is at least the model's minimum. Haiku 4.5 needs 4,096 tokens,
+# so our ~1,200-token judge prompt never caches there (no harm, no saving); Sonnet 5.5 and
+# Haiku 5.5 need only 512, so caching those models' calls (escalation, outline, holding check,
+# and the judge itself if MODEL_ID is ever switched to one of them) does help.
+
+# HTTP connections the one shared Bedrock client keeps open (llm._bedrock_client). Up to
+# JUDGE_MAX_WORKERS items run at once, each possibly with a per-use call beside it; botocore's
+# default of 10 would close and reopen connections under that load.
+BEDROCK_MAX_POOL_CONNECTIONS = 32
+
+
 # Gateway: "on" uses AGENTCORE_GATEWAY_<NAME>_URL when set; "off" forces the local index.
 # "on" by default because Gateway tool calls are what the Architecture score (15%) counts.
 GATEWAY_MODE = os.environ.get("GATEWAY_MODE", "on")

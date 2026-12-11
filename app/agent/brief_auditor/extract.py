@@ -773,6 +773,26 @@ def _ocr_textract(png: bytes) -> str:
     return _textract_text(resp.get("Blocks", []), strikes)
 
 
+_textract_lock = threading.Lock()
+_textract_clients: dict[str, object] = {}
+
+
+def _textract_client():
+    """One Textract client per region for the process (boto3 clients are thread-safe).
+
+    Why: a new client per page loads the service model again and opens a new connection;
+    OCR_MAX_WORKERS pages run at once. The lock keeps two threads from creating it together
+    (boto3's default session is not thread-safe).
+    """
+    with _textract_lock:
+        client = _textract_clients.get(config.AWS_REGION)
+        if client is None:
+            import boto3
+            client = _textract_clients[config.AWS_REGION] = boto3.Session().client(
+                "textract", region_name=config.AWS_REGION)
+        return client
+
+
 def _textract_text(blocks: list[dict], strikes: list[tuple[float, float, float]]) -> str:
     """Join Textract LINE blocks into text, leaving out struck-through words.
 

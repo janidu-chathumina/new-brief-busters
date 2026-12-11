@@ -102,7 +102,8 @@ def test_structured_judgement_and_usage(tiny_db, patched):
     steps = stats.pop("trail")["412 Dun. Rep. 3d 218"]
     assert steps[0][:4] == ["first", "base", "FLAGGED", "MISQUOTE"]
     assert steps[-1][:3] == ["judge_result", "FLAGGED", "MISQUOTE"]
-    assert stats == {"llm_calls": 1, "input_tokens": 900, "output_tokens": 40, "max_prompt_bytes": stats["max_prompt_bytes"]}
+    assert stats == {"llm_calls": 1, "input_tokens": 900, "output_tokens": 40, "max_prompt_bytes": stats["max_prompt_bytes"],
+                     "tokens_by_model": {config.MODEL_ID: {"input": 900, "output": 40, "cache_read": 0, "cache_write": 0}}}
     assert calls[0]["modelId"] == config.MODEL_ID and calls[0]["inferenceConfig"]["temperature"] == 0
 
 

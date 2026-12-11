@@ -102,3 +102,49 @@ def test_thinking_models_get_room_to_think(monkeypatch):
     big = judge._new_agent("s", "global.anthropic.claude-sonnet-5-5").model.get_config()["max_tokens"]
     small = judge._new_agent("s", "global.anthropic.claude-haiku-4-5-20251001-v1:0").model.get_config()["max_tokens"]
     assert big == config.THINKING_MAX_TOKENS and small == config.JUDGE_MAX_TOKENS
+
+
+def test_bedrock_models_share_one_client(monkeypatch):
+    """Every model reuses one bedrock-runtime client (no new session and connection per call)."""
+    monkeypatch.setattr(config, "LLM_PROVIDER", "bedrock")
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "test")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "test")
+    llm.reset_clients()
+    a = llm.build_model("global.anthropic.claude-haiku-4-5-20251001-v1:0", 100)
+    b = llm.build_model("global.anthropic.claude-sonnet-5-5", 200)
+    assert a is not b and a.client is b.client
+    assert a.client.meta.region_name == config.AWS_REGION
+    assert a.client.meta.config.max_pool_connections == config.BEDROCK_MAX_POOL_CONNECTIONS
+    llm.reset_clients()
+
+
+def test_effort_goes_only_to_thinking_models(monkeypatch):
+    """Haiku 4.5 rejects `effort`, so it is sent only to models without temperature."""
+    monkeypatch.setattr(config, "LLM_PROVIDER", "bedrock")
+    sonnet = llm.build_model("global.anthropic.claude-sonnet-5-5", 100, effort="low").get_config()
+    assert sonnet["additional_request_fields"] == {"output_config": {"effort": "low"}}
+    haiku = llm.build_model("global.anthropic.claude-haiku-4-5-20251001-v1:0", 100, effort="low").get_config()
+    assert not haiku.get("additional_request_fields")
+    assert not llm.build_model("global.anthropic.claude-sonnet-5-5", 100).get_config().get("additional_request_fields")
+
+
+def test_prompt_cache_sets_cache_config_for_bedrock(monkeypatch):
+    """PROMPT_CACHE=1 turns on Strands' Anthropic cache strategy on the system prompt; off by
+    default, nothing is set (no behavior or cost change until an eval run turns it on)."""
+    monkeypatch.setattr(config, "LLM_PROVIDER", "bedrock")
+    monkeypatch.setattr(config, "PROMPT_CACHE", False)
+    assert llm.build_model("global.anthropic.claude-sonnet-5-5", 100).get_config().get("cache_config") is None
+    monkeypatch.setattr(config, "PROMPT_CACHE", True)
+    cache_config = llm.build_model("global.anthropic.claude-sonnet-5-5", 100).get_config()["cache_config"]
+    assert cache_config.strategy == "anthropic" and cache_config.system_prompt_ttl is True
+
+
+def test_eval_prices_each_model_and_the_cache():
+    from tools.eval.run import model_usd
+    stats = {"tokens_by_model": {
+        "global.anthropic.claude-haiku-4-5-20251001-v1:0": {"input": 1_000_000, "output": 0, "cache_read": 0, "cache_write": 0},
+        "global.anthropic.claude-sonnet-5-5": {"input": 1_000_000, "output": 100_000, "cache_read": 500_000, "cache_write": 0}}}
+    # Haiku 4.5: 1.00; Sonnet 5.5: 0.5M x 2.00 + 0.1M x 10.00 + 0.5M x 0.10 = 1.00 + 1.00 + 0.05
+    assert model_usd(stats) == pytest.approx(3.05)
+    assert model_usd({"tokens_by_model": {"unknown-model": {"input": 1, "output": 1, "cache_read": 0, "cache_write": 0}}}) is None
+    assert model_usd({}) == 0.0

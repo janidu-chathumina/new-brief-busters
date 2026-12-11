@@ -462,13 +462,34 @@ def _new_agent(system_prompt: str, model_id: str | None = None):
     # toward max_tokens: at 1200 the forced call on exam brief 31 failed with
     # MaxTokensReachedException. Only the tokens used are billed.
     max_tokens = config.JUDGE_MAX_TOKENS
-    if model_id and not config.model_takes_temperature(model_id):
+    if not config.model_takes_temperature(model_id or config.MODEL_ID):
         max_tokens = max(max_tokens, config.THINKING_MAX_TOKENS)
-    model = build_model(model_id, max_tokens)
+    model = build_model(model_id, max_tokens, effort=_effort_for(system_prompt, model_id))
     return Agent(model=model, system_prompt=system_prompt, callback_handler=None)
 
 
-def _usage(agent) -> tuple[int, int]:
+def _effort_for(system_prompt: str, model_id: str | None) -> str:
+    """The config effort for this kind of call (config.JUDGE_EFFORT and the others)."""
+    if system_prompt is OUTLINE_PROMPT:
+        return config.OUTLINE_EFFORT
+    if system_prompt is MRH_CHECK_PROMPT:
+        return config.MRH_CHECK_EFFORT
+    if model_id and model_id != config.MODEL_ID:
+        return config.ESCALATE_EFFORT
+    return config.JUDGE_EFFORT
+
+
+class Usage(tuple):
+    """(input tokens, output tokens) of one call; `cache_read` / `cache_write` say how many of
+    the input tokens were read from or written to the prompt cache (priced differently)."""
+
+    def __new__(cls, inputs: int = 0, outputs: int = 0, cache_read: int = 0, cache_write: int = 0):
+        usage = super().__new__(cls, (inputs, outputs))
+        usage.cache_read, usage.cache_write = cache_read, cache_write
+        return usage
+
+
+def _usage(agent) -> Usage:
     """Return (input tokens, output tokens) used by an agent, or (0, 0) if unknown.
 
     Why: we count tokens to track cost. A missing metric must never break a request,
@@ -477,10 +498,28 @@ def _usage(agent) -> tuple[int, int]:
     try:
         u = agent.event_loop_metrics.accumulated_usage
         # Prompt caching moves the repeated prefix into the cache counters.
-        inputs = sum(int(u.get(k, 0)) for k in ("inputTokens", "cacheReadInputTokens", "cacheWriteInputTokens"))
-        return inputs, int(u.get("outputTokens", 0))
+        read, write = int(u.get("cacheReadInputTokens", 0)), int(u.get("cacheWriteInputTokens", 0))
+        return Usage(int(u.get("inputTokens", 0)) + read + write, int(u.get("outputTokens", 0)), read, write)
     except Exception:
-        return 0, 0
+        return Usage()
+
+
+def _count_tokens(stats: dict, model_id: str | None, usage) -> None:
+    """Add one call's tokens to stats: the totals and stats["tokens_by_model"][model_id].
+
+    The caller holds _usage_lock. Why per model: Sonnet costs more per token than Haiku, so
+    one total cannot be priced (tools/eval/run.py prices each model's share).
+    "input" includes the cached tokens, like stats["input_tokens"].
+    """
+    ti, to = int(usage[0]), int(usage[1])
+    stats["input_tokens"] = stats.get("input_tokens", 0) + ti
+    stats["output_tokens"] = stats.get("output_tokens", 0) + to
+    row = stats.setdefault("tokens_by_model", {}).setdefault(
+        model_id or config.MODEL_ID, {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0})
+    row["input"] += ti
+    row["output"] += to
+    row["cache_read"] += int(getattr(usage, "cache_read", 0))
+    row["cache_write"] += int(getattr(usage, "cache_write", 0))
 
 
 def parse_judgement(text: str):
@@ -785,16 +824,14 @@ def judge_items(items: list[CitationItem], findings: dict[str, list[Finding]], d
             stats["llm_calls"] += 1
             stats["max_prompt_bytes"] = max(stats.get("max_prompt_bytes", 0), len(prompt.encode()))
         try:
-            out, (ti, to) = _call_with_retry(prompt, model_id) if model_id else _call_with_retry(prompt)
+            out, usage = _call_with_retry(prompt, model_id) if model_id else _call_with_retry(prompt)
         except JudgeReplyError as error:
             with _usage_lock:
                 stats["judge_reply_failures"] = stats.get("judge_reply_failures", 0) + 1
-                stats["input_tokens"] += error.usage[0]
-                stats["output_tokens"] += error.usage[1]
+                _count_tokens(stats, model_id, error.usage)
             raise
         with _usage_lock:
-            stats["input_tokens"] += ti
-            stats["output_tokens"] += to
+            _count_tokens(stats, model_id, usage)
         return out
 
     def check_holding_flag(it: CitationItem, prompt: str, flag: Judgement, item_findings: list[Finding]) -> Judgement:
@@ -806,15 +843,14 @@ def judge_items(items: list[CitationItem], findings: dict[str, list[Finding]], d
             stats["llm_calls"] += 1
             stats["mrh_checks"] = stats.get("mrh_checks", 0) + 1
         try:
-            decision, quote, conf, (ti, to) = _call_mrh_check(prompt)
+            decision, quote, conf, usage = _call_mrh_check(prompt)
         except Exception as e:
             log.warning("holding check failed for %s: %s", it.key, type(e).__name__)
             _note(stats, it.key, "mrh_check_failed", type(e).__name__)
             return flag
         _note(stats, it.key, "mrh_check", decision, round(conf, 2))
         with _usage_lock:
-            stats["input_tokens"] += ti
-            stats["output_tokens"] += to
+            _count_tokens(stats, config.MRH_CHECK_MODEL_ID, usage)
             stats.setdefault("mrh_decisions", {})[it.key] = [decision, round(conf, 2)]
         if decision == "CONTRADICTS" and conf >= config.FLAG_MIN_CONF:
             return dataclasses.replace(flag, support_quote=flag.support_quote or quote)
@@ -845,6 +881,17 @@ def judge_items(items: list[CitationItem], findings: dict[str, list[Finding]], d
         item_findings = findings.get(it.key, [])
         started = time.monotonic()
         prompt = build_prompt(it, item_findings, db, as_of)
+        # One extra call per use that states its own claim beside an exactly quoted use: the
+        # quote must not carry the other claim (real golden brief 31, 204 F.3d 1125: -1).
+        # Those calls depend only on the item, so they start now and run beside the item's own
+        # call (and its escalation) instead of waiting for them; the answers are combined below.
+        use_jobs = []
+        for idx in _claim_uses(it, item_findings):
+            use_prompt = build_prompt(dataclasses.replace(it, uses=[it.uses[idx - 1]]),
+                                      [f for f in item_findings if f.use_index in (None, idx)], db, as_of)
+            with _usage_lock:
+                stats["per_use_checks"] = stats.get("per_use_checks", 0) + 1
+            use_jobs.append((idx, use_prompt, use_pool.submit(request, use_prompt)))
         try:
             out = request(prompt)
         except Exception as e:
@@ -872,10 +919,9 @@ def judge_items(items: list[CitationItem], findings: dict[str, list[Finding]], d
                         stats["llm_calls"] += 1
                         stats["outline_picks"] = stats.get("outline_picks", 0) + 1
                     try:
-                        chosen, (ti, to) = _call_outline_pick(it, db)
+                        chosen, usage = _call_outline_pick(it, db)
                         with _usage_lock:
-                            stats["input_tokens"] += ti
-                            stats["output_tokens"] += to
+                            _count_tokens(stats, config.ESCALATE_MODEL_ID, usage)
                         _note(stats, it.key, "outline_pick", len(chosen))
                     except Exception as e:
                         log.warning("outline pick failed for %s: %s", it.key, type(e).__name__)
@@ -901,22 +947,18 @@ def judge_items(items: list[CitationItem], findings: dict[str, list[Finding]], d
         et = out.error_type if out.verdict == "FLAGGED" else None
         result = Judgement(out.verdict, et, out.support_quote, float(out.confidence), out.reason,
                            getattr(out, "overruling_candidate", None) if et == "OVERRULED" else None)
-        # One extra call per use that states its own claim beside an exactly quoted use: the
-        # quote must not carry the other claim (real golden brief 31, 204 F.3d 1125: -1).
+        # Combine the per-use answers started above, waiting at most to the item's time budget.
         check_prompt = prompt
         # Every verdict the whole item and its per-use calls gave (see the holding check below).
         parts = [result.verdict]
-        for idx in _claim_uses(it, item_findings):
-            if min(deadline, started + config.JUDGE_TIMEOUT) - time.monotonic() <= config.PIN_RECHECK_MIN_SECONDS:
+        for idx, use_prompt, use_future in use_jobs:
+            try:
+                u = use_future.result(timeout=max(0.0, min(deadline, started + config.JUDGE_TIMEOUT)
+                                                  - time.monotonic()))
+            except FutTimeout:
                 result = Judgement("CANNOT_VERIFY", None, None, 0.5, "use not judged in time")
                 _note(stats, it.key, f"use{idx}_no_time")
                 break
-            use_prompt = build_prompt(dataclasses.replace(it, uses=[it.uses[idx - 1]]),
-                                      [f for f in item_findings if f.use_index in (None, idx)], db, as_of)
-            with _usage_lock:
-                stats["per_use_checks"] = stats.get("per_use_checks", 0) + 1
-            try:
-                u = request(use_prompt)
             except Exception as e:
                 log.warning("per-use judge failed for %s use %d: %s", it.key, idx, type(e).__name__)
                 result = Judgement("CANNOT_VERIFY", None, None, 0.5, "use not judged")
@@ -979,6 +1021,9 @@ def judge_items(items: list[CitationItem], findings: dict[str, list[Finding]], d
         return result
 
     ex = ThreadPoolExecutor(max_workers=config.JUDGE_MAX_WORKERS)
+    # Per-use calls get their own pool: a run() waiting on them must never hold the only
+    # worker a per-use call could run on.
+    use_pool = ThreadPoolExecutor(max_workers=config.JUDGE_MAX_WORKERS)
     futs = {}
     for it in todo:
         # Do not start new calls in the last 5 s before the deadline; None = use code verdict.
@@ -1003,6 +1048,7 @@ def judge_items(items: list[CitationItem], findings: dict[str, list[Finding]], d
             _note(stats, key, "judge_failed", type(e).__name__)
     # Do not wait for slow calls; cancel the ones that have not started.
     ex.shutdown(wait=False, cancel_futures=True)
+    use_pool.shutdown(wait=False, cancel_futures=True)
     return result
 
 
@@ -1035,7 +1081,7 @@ def force_decisions(items: list[CitationItem], findings: dict[str, list[Finding]
             stats["llm_calls"] = stats.get("llm_calls", 0) + 1
             stats["forced_decisions"] = stats.get("forced_decisions", 0) + 1
         try:
-            out, (ti, to) = _call_with_retry(prompt, model_id) if model_id else _call_with_retry(prompt)
+            out, usage = _call_with_retry(prompt, model_id) if model_id else _call_with_retry(prompt)
         except Exception as e:
             log.warning("forced decision failed for %s: %s", key, type(e).__name__)
             with _usage_lock:
@@ -1043,8 +1089,7 @@ def force_decisions(items: list[CitationItem], findings: dict[str, list[Finding]
             _note(stats, key, "forced_failed", type(e).__name__)
             return None
         with _usage_lock:
-            stats["input_tokens"] = stats.get("input_tokens", 0) + ti
-            stats["output_tokens"] = stats.get("output_tokens", 0) + to
+            _count_tokens(stats, model_id, usage)
         _answer(stats, key, "forced", out, model_id)
         return out if out.verdict in {"VERIFIED", "FLAGGED"} else None
 
@@ -1134,11 +1179,11 @@ def keepalive(items: list[CitationItem], stats: dict) -> None:
         agent = _new_agent(system_prompt)
         keys = ", ".join(it.key for it in items[:10]) or "(none)"
         agent(f"Do these look like citations to court rulings (volume reporter page)? {keys}")
-        ti, to = _usage(agent)
-        stats["llm_calls"] = stats.get("llm_calls", 0) + 1
-        stats["keepalive_calls"] = stats.get("keepalive_calls", 0) + 1
-        stats["input_tokens"] = stats.get("input_tokens", 0) + ti
-        stats["output_tokens"] = stats.get("output_tokens", 0) + to
+        usage = _usage(agent)
+        with _usage_lock:
+            stats["llm_calls"] = stats.get("llm_calls", 0) + 1
+            stats["keepalive_calls"] = stats.get("keepalive_calls", 0) + 1
+            _count_tokens(stats, None, usage)
     except Exception as e:
         log.warning("keepalive call failed: %s", type(e).__name__)
 
