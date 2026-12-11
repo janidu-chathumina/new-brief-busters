@@ -34,8 +34,12 @@ def _bedrock(model_id: str, max_tokens: int, temperature: float):
     from strands.models import BedrockModel
     if not config.model_takes_temperature(model_id):
         temperature = None
+    extra = {}
+    if config.PROMPT_CACHE:
+        from strands.models.model import CacheConfig
+        extra["cache_config"] = CacheConfig(strategy="anthropic", system_prompt_ttl=True, messages_ttl=False)
     return BedrockModel(model_id=model_id, temperature=temperature, max_tokens=max_tokens,
-                        region_name=config.AWS_REGION)
+                        region_name=config.AWS_REGION, **extra)
 
 
 def _tr_api_key() -> str:

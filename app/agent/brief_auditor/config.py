@@ -154,6 +154,14 @@ JUDGE_MAX_WORKERS = 8
 JUDGE_MAX_TOKENS = int(os.environ.get("JUDGE_MAX_TOKENS", "1200"))
 # Cap for models that think first (no temperature: Sonnet 5.5); see judge._new_agent.
 THINKING_MAX_TOKENS = int(os.environ.get("THINKING_MAX_TOKENS", "4000"))
+# Bedrock prompt caching of the system prompt (and the tool schema before it). Off by default:
+# Haiku 4.5 caches only prefixes of 4,096+ tokens (ours is ~1,700, so nothing is cached), and
+# whether the leaderboard prices cache reads below plain input is not known. Turn on with
+# PROMPT_CACHE=1 for an A/B run; the cache counters are already added to input tokens.
+PROMPT_CACHE = os.environ.get("PROMPT_CACHE", "0") == "1"
+# Forced decisions (doomed briefs only) ask the stronger model this many times in parallel;
+# VERIFIED needs every answer to agree (judge.force_decisions).
+FORCE_SAMPLES = int(os.environ.get("FORCE_SAMPLES", "2"))
 # Tries per judge call. Retries wait a bit longer each time (Bedrock throttling, trap 14).
 JUDGE_RETRIES = 3
 PROMPT_MAX_BYTES = 16_000      # Strands logs each turn; > 25 KB breaks the evaluator's trace

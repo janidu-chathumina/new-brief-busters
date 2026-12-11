@@ -613,7 +613,8 @@ def test_forced_decision_forbids_abstaining_and_lifts_the_threshold(monkeypatch)
     out = judge.force_decisions([it], {}, None, "2021-12-31", time.monotonic() + 30, stats)
     j = out[it.key]
     assert (j.verdict, j.error_type, j.confidence) == ("FLAGGED", "MISREPRESENTED_HOLDING", judge.config.VERIFY_MIN_CONF)
-    assert "CANNOT_VERIFY is not an option" in seen[0][0] and stats["forced_decisions"] == 1
+    assert "CANNOT_VERIFY is not an option" in seen[0][0]
+    assert stats["forced_decisions"] == judge.config.FORCE_SAMPLES == len(seen)
     judge, it, _ = _forced_setup(monkeypatch, '{"verdict":"CANNOT_VERIFY","confidence":0.4}')
     assert judge.force_decisions([it], {}, None, "2021-12-31", time.monotonic() + 30, {}) == {}
     monkeypatch.setattr(judge.config, "JUDGE_MODE", "mock")
@@ -639,6 +640,7 @@ def test_forced_decision_asks_once_more_after_an_abstain_or_a_failed_call(monkey
             raise RuntimeError("throttled")
         return judge.parse_judgement(r), (10, 2)
     monkeypatch.setattr(judge, "_call_with_retry", fake)
+    monkeypatch.setattr(judge.config, "FORCE_SAMPLES", 1)  # one sample: the retry order is fixed
     stats = {}
     out = judge.force_decisions([it], {}, None, "2021-12-31", time.monotonic() + 59, stats)
     assert out[it.key].verdict == "FLAGGED" and stats["forced_decisions"] == 2
@@ -648,6 +650,31 @@ def test_forced_decision_asks_once_more_after_an_abstain_or_a_failed_call(monkey
     replies[:] = ['{"verdict":"CANNOT_VERIFY","confidence":0.4}', '{"verdict":"VERIFIED","confidence":0.8}']
     assert judge.force_decisions([it], {}, None, "2021-12-31", time.monotonic() + 20, {}) == {}
     assert len(replies) == 1
+
+
+def test_forced_verified_needs_every_sample_to_agree(monkeypatch):
+    """Exam brief 31 (204 F.3d 1125): one forced call in three said VERIFIED on a misread
+    holding. When the two parallel samples split, the FLAGGED one is taken."""
+    import itertools
+    import threading
+    import time
+    judge, it, _ = _forced_setup(monkeypatch, "{}")
+    replies = itertools.cycle(['{"verdict":"VERIFIED","confidence":0.9,"support_quote":"q"}',
+                               '{"verdict":"FLAGGED","error_type":"MISREPRESENTED_HOLDING","confidence":0.6}'])
+    lock = threading.Lock()
+
+    def fake(prompt, model_id=None):
+        with lock:
+            r = next(replies)
+        return judge.parse_judgement(r), (10, 2)
+    monkeypatch.setattr(judge, "_call_with_retry", fake)
+    monkeypatch.setattr(judge.config, "FORCE_SAMPLES", 2)
+    stats = {}
+    j = judge.force_decisions([it], {}, None, "2021-12-31", time.monotonic() + 30, stats)[it.key]
+    assert (j.verdict, j.error_type) == ("FLAGGED", "MISREPRESENTED_HOLDING") and stats["forced_split"] == 1
+    judge, it, _ = _forced_setup(monkeypatch, '{"verdict":"VERIFIED","confidence":0.9,"support_quote":"q"}')
+    j = judge.force_decisions([it], {}, None, "2021-12-31", time.monotonic() + 30, {})[it.key]
+    assert j.verdict == "VERIFIED"
 
 
 def test_a_case_cited_inside_another_cases_citing_parenthetical_is_marked():
@@ -767,6 +794,42 @@ def test_forced_decision_takes_the_holding_checks_lean_without_a_call(monkeypatc
     assert j.confidence >= judge.config.VERIFY_MIN_CONF and not called and stats["forced_from_lean"] == 1
 
 
+def test_forced_decision_reuses_the_escalated_answer_without_a_call(monkeypatch):
+    """The stronger model already answered VERIFIED below the bar: a doomed brief takes that
+    answer instead of asking the same model again (exam brief 31: +6.7 s for the same answer)."""
+    from brief_auditor.datatypes import CitationItem
+    monkeypatch.setattr(judge.config, "JUDGE_MODE", "real")
+    called = []
+    monkeypatch.setattr(judge, "_call_with_retry", lambda *a, **k: called.append(1))
+    it = CitationItem("1 U.S. 1", [], {"text_status": "available", "text": "x"})
+    stats = {"esc_leans": {"1 U.S. 1": ["VERIFIED", None, "the court so held", 0.62]}}
+    j = judge.force_decisions([it], {}, None, "2021-12-31", time.monotonic() + 30, stats)["1 U.S. 1"]
+    assert (j.verdict, j.support_quote) == ("VERIFIED", "the court so held")
+    assert j.confidence >= judge.config.VERIFY_MIN_CONF and not called and stats["forced_from_escalation"] == 1
+
+
+def test_unsure_escalated_answer_is_kept_for_a_forced_decision(tiny_db, monkeypatch):
+    replies = iter([
+        '{"verdict":"CANNOT_VERIFY","error_type":null,"confidence":0.4,"support_quote":null,"reason":"x"}',
+        '{"verdict":"VERIFIED","error_type":null,"confidence":0.62,"support_quote":"a quote","reason":"x"}'])
+
+    class FakeAgent:
+        def __call__(self, prompt):
+            return next(replies)
+
+    items, findings = setup(tiny_db)
+    monkeypatch.setattr(config, "JUDGE_MODE", "real")
+    monkeypatch.setattr(config, "ESCALATE_MODEL_ID", "stronger-model")
+    monkeypatch.setattr(config, "OUTLINE_ESCALATION", False)
+    monkeypatch.setattr(judge, "_new_agent", lambda *a, **k: FakeAgent())
+    monkeypatch.setattr(judge, "_usage", lambda _: (1, 1))
+    monkeypatch.setattr(judge, "_claim_uses", lambda *a: [])
+    monkeypatch.setattr(judge, "support_page_check", lambda *a, **k: False)
+    stats = {}
+    judge.judge_items(items[:1], findings, tiny_db, "2020-01-01", time.monotonic() + 60, stats)
+    assert stats["esc_leans"][items[0].key] == ["VERIFIED", None, "a quote", 0.62]
+
+
 def test_answer_contradicted_by_code_is_escalated(tiny_db, monkeypatch):
     """WRONG_NAME although code proved NAME_MATCH goes to the stronger model (real golden 347 U.S. 260)."""
     calls = []
@@ -809,6 +872,7 @@ def test_the_decision_trail_records_each_forced_try(monkeypatch):
     replies = ['{"verdict":"CANNOT_VERIFY","confidence":0.4}',
                '{"verdict":"FLAGGED","error_type":"MISREPRESENTED_HOLDING","confidence":0.7}']
     monkeypatch.setattr(judge, "_call_with_retry", lambda p, m=None: (judge.parse_judgement(replies.pop(0)), (1, 1)))
+    monkeypatch.setattr(judge.config, "FORCE_SAMPLES", 1)  # one sample: the call order is fixed
     it = CitationItem("1 U.S. 1", [], {"text_status": "available", "text": "x"})
     stats = {}
     judge.force_decisions([it], {}, None, "2021-12-31", time.monotonic() + 59, stats)
